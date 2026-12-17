@@ -1,0 +1,68 @@
+# One release channel (stable or beta), so each channel gets its own build
+# status badge.
+#
+# Copy this file once per channel:
+#
+#   .github/workflows/release-stable.yml   as is (releases main)
+#   .github/workflows/release-beta.yml     with the three CHANNEL lines changed:
+#                                          name "Beta release", branch beta
+#
+# Then each channel's badge is GitHub's own, and needs nothing else:
+#
+#   [![Release](https://github.com/OWNER/REPO/actions/workflows/release-stable.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/release-stable.yml)
+#   [![Beta release](https://github.com/OWNER/REPO/actions/workflows/release-beta.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/release-beta.yml)
+#
+# A channel with no release yet shows "no status" until its first run.
+#
+# The release itself is the reusable workflow in `uses:` below (by default
+# electron-release.yml). It must be callable and must no longer start on its
+# own, or every merge would release twice. Replace its `on:` block with:
+#
+#   on:
+#     workflow_call:
+#       inputs:
+#         bump:
+#           type: string
+#           default: patch
+#
+# Nothing else in it changes: a called workflow sees this workflow's event, so
+# its `github.event.pull_request` and `inputs.bump` work as before, and its
+# `concurrency: release` group still keeps the two channels from picking the
+# same version. (Don't add that group here as well: a caller and the workflow it
+# calls in one concurrency group cancel each other.)
+#
+# Run it by hand (Actions → this workflow → Run workflow) from this channel's
+# branch to release what is on it with a chosen bump.
+
+name: Release # CHANNEL: "Beta release" for beta
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main] # CHANNEL: [beta] for beta
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version part to bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    # Only merged pull requests, and runs started by hand from this channel's
+    # branch, so a release from the wrong branch never counts toward this badge.
+    if: >-
+      github.event.pull_request.merged == true ||
+      (github.event_name == 'workflow_dispatch' && github.ref_name == 'main')
+    # CHANNEL: 'beta' in the line above for beta
+    permissions:
+      contents: write
+      id-token: write # Claude GitHub App sign-in for the release notes summary
+    uses: ./.github/workflows/electron-release.yml
+    with:
+      bump: ${{ inputs.bump || 'patch' }}
+    secrets: inherit
