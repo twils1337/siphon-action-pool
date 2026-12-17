@@ -45,16 +45,16 @@ jobs:
 
 | Name | Description |
 | --- | --- |
+| `build-status-channel` | Separate build status badges for stable and beta releases. Copy it once per channel (`release-stable.yml` for `main`, `release-beta.yml` for `beta`): each copy runs `electron-release` for its branch and gets its own badge. `electron-release` must be switched to `workflow_call` (see the template's header). |
 | `claude` | Mention `@claude` in issues, PR comments, or reviews to run Claude Code in Actions. |
 | `claude-pr` | Open a PR as `claude[bot]` via `repository_dispatch` (`claude-open-pr`). |
 | `claude-replies` | Reply to PR review comments and resolve threads as `claude[bot]` via `repository_dispatch` (`claude-review-replies`). Also pulls `.github/scripts/review-replies.sh`. |
-| `semver-label` | Auto-label PRs (`semver:major\|minor\|patch\|none`) via `scripts/release/label.mjs`. |
-| `rust-electron-ci` | Cross-platform Rust (`fmt`, `clippy`, `test`) + Node/pnpm/Electron CI with comment-gated PR runs (`"test"`). |
 | `electron-package-check` | Build and smoke-test Windows NSIS and Linux AppImage/deb installers on packaging changes. |
 | `electron-release` | Semantic-versioned GitHub release with Claude-summarized release notes and Windows/Linux installer builds. |
-| `build-status-channel` | Separate build status badges for stable and beta releases. Copy it once per channel (`release-stable.yml` for `main`, `release-beta.yml` for `beta`): each copy runs `electron-release` for its branch and gets its own badge. `electron-release` must be switched to `workflow_call` (see the template's header). |
-| `windows-powershell-test` | Run Windows PowerShell test suite (`.\tests\run-tests.ps1`), installing Tailscale via winget. |
 | `linux-config-test` | Run Python `ruff` + `unittest` and Ubuntu container e2e tests for `config-me`. |
+| `rust-electron-ci` | Cross-platform Rust (`fmt`, `clippy`, `test`) + Node/pnpm/Electron CI with comment-gated PR runs (`"test"`). |
+| `semver-label` | Auto-label PRs (`semver:major\|minor\|patch\|none`) via `scripts/release/label.mjs`. |
+| `windows-powershell-test` | Run Windows PowerShell test suite (`.\tests\run-tests.ps1`), installing Tailscale via winget. |
 
 Pass `all` to pull every template in the pool. `build-status-channel` needs setting up before it works (one copy per channel, and `electron-release` switched to `workflow_call`; see its header).
 

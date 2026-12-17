@@ -12,6 +12,8 @@ Before committing, reread every README section that mentions what you changed
 each one still describes it correctly: not just its name, but its description
 too. Do the same for comments in a template's header that describe it.
 
+Keep the "Available actions" table sorted alphabetically by name.
+
 ## Branches
 
 Name branches with a conventional prefix that matches the change, like the
