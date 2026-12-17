@@ -1,5 +1,5 @@
-name: Pull actions from action-pool
-description: Downloads selected standalone GitHub Actions workflow templates from twils1337/action-pool, commits them as github-actions[bot], and deletes the seed workflow.
+name: Pull actions from siphon-action-pool
+description: Downloads selected standalone GitHub Actions workflow templates from twils1337/siphon-action-pool, commits them as github-actions[bot], and deletes the seed workflow.
 
 inputs:
   actions:
@@ -9,7 +9,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Pull workflows from action-pool
+    - name: Pull workflows from siphon-action-pool
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}

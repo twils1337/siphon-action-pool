@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copies selected workflow templates from action-pool/templates into the
+# Copies selected workflow templates from siphon-action-pool/templates into the
 # calling repository's .github/workflows/, optionally removes the seed workflow
 # itself, and commits + pushes the result as github-actions[bot].
 set -euo pipefail

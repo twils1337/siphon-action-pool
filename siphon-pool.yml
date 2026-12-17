@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       actions:
-        description: Comma- or space-separated actions to pull from twils1337/action-pool (or "all")
+        description: Comma- or space-separated actions to pull from twils1337/siphon-action-pool (or "all")
         type: string
         required: true
         default: "claude, claude-pr, claude-replies"
@@ -23,6 +23,6 @@ jobs:
           # the `workflow` (and `contents: write`) scope.
           token: ${{ secrets.ACTION_POOL_TOKEN }}
 
-      - uses: twils1337/action-pool@main
+      - uses: twils1337/siphon-action-pool@main
         with:
           actions: ${{ inputs.actions }}

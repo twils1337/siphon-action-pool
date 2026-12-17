@@ -1,6 +1,6 @@
-# action-pool
+# siphon-action-pool
 
-A catalog of standalone GitHub Actions workflow templates plus a composite action (`twils1337/action-pool@main`) that pulls **only** the workflows you request into a repository, commits them as `github-actions[bot]`, and deletes the seed workflow automatically so you can `git pull` and configure them locally.
+A catalog of standalone GitHub Actions workflow templates plus a composite action (`twils1337/siphon-action-pool@main`) that pulls **only** the workflows you request into a repository, commits them as `github-actions[bot]`, and deletes the seed workflow automatically so you can `git pull` and configure them locally.
 
 ## How to use
 
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       actions:
-        description: Comma- or space-separated actions to pull from twils1337/action-pool (or "all")
+        description: Comma- or space-separated actions to pull from twils1337/siphon-action-pool (or "all")
         type: string
         required: true
         default: "claude, claude-pr, claude-replies"
@@ -32,7 +32,7 @@ jobs:
           # token with the `workflow` (and `contents: write`) scope.
           token: ${{ secrets.ACTION_POOL_TOKEN }}
 
-      - uses: twils1337/action-pool@main
+      - uses: twils1337/siphon-action-pool@main
         with:
           actions: ${{ inputs.actions }}
 ```
