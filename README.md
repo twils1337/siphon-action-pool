@@ -4,16 +4,16 @@ A catalog of standalone GitHub Actions workflow templates plus a composite actio
 
 ## How to use
 
-1. Add a one-time seed workflow to your repository at `.github/workflows/seed-actions.yml`:
+1. Copy [`siphon-pool.yml`](./siphon-pool.yml) into your repository at `.github/workflows/siphon-pool.yml`:
 
 ```yaml
-name: Seed actions from action-pool
+name: Siphon Pool
 
 on:
   workflow_dispatch:
     inputs:
       actions:
-        description: Comma- or space-separated actions to pull (or "all")
+        description: Comma- or space-separated actions to pull from twils1337/action-pool (or "all")
         type: string
         required: true
         default: "claude, claude-pr, claude-replies"
@@ -22,7 +22,7 @@ permissions:
   contents: write
 
 jobs:
-  seed:
+  siphon:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -37,8 +37,8 @@ jobs:
           actions: ${{ inputs.actions }}
 ```
 
-2. Run **Actions → Seed actions from action-pool → Run workflow** and pass the list of actions you want (for example: `claude, claude-pr, windows-powershell-test`).
-3. The action downloads each requested workflow into `.github/workflows/` (plus any companion scripts such as `.github/scripts/review-replies.sh` for `claude-replies`), deletes `.github/workflows/seed-actions.yml`, and commits + pushes the result as `github-actions[bot]`.
+2. Run **Actions → Siphon Pool → Run workflow** and pass the list of actions you want (for example: `claude, claude-pr, windows-powershell-test`).
+3. The action downloads each requested workflow into `.github/workflows/` (plus any companion scripts such as `.github/scripts/review-replies.sh` for `claude-replies`), deletes `.github/workflows/siphon-pool.yml`, and commits + pushes the result as `github-actions[bot]`.
 4. Run `git pull` locally and customize the workflows as needed.
 
 ## Available actions

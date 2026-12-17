@@ -1,0 +1,28 @@
+name: Siphon Pool
+
+on:
+  workflow_dispatch:
+    inputs:
+      actions:
+        description: Comma- or space-separated actions to pull from twils1337/action-pool (or "all")
+        type: string
+        required: true
+        default: "claude, claude-pr, claude-replies"
+
+permissions:
+  contents: write
+
+jobs:
+  siphon:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # GitHub blocks the default GITHUB_TOKEN from creating or deleting
+          # files under .github/workflows/. Use a PAT or GitHub App token with
+          # the `workflow` (and `contents: write`) scope.
+          token: ${{ secrets.ACTION_POOL_TOKEN }}
+
+      - uses: twils1337/action-pool@main
+        with:
+          actions: ${{ inputs.actions }}
