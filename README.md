@@ -1,6 +1,6 @@
 # Siphon Action Pool (Sap)
 
-A catalog of standalone GitHub Actions workflow templates plus a composite action (`twils1337/siphon-action-pool@main`) that pulls **only** the workflows you request into a repository, commits them as `github-actions[bot]`, and deletes the seed workflow automatically so you can `git pull` and configure them locally.
+A way to seed a repo with actions from `twils1337/siphon-action-pool@main` that pulls **only** the workflows/actions you request into a repository, commits them as `github-actions[bot]`, and deletes the seed workflow automatically.
 
 ## How to use
 
