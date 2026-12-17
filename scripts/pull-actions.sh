@@ -7,8 +7,6 @@ set -euo pipefail
 action_path="${ACTION_PATH:?ACTION_PATH is required}"
 templates_dir="$action_path/templates"
 actions_raw="${ACTIONS_LIST:?ACTIONS_LIST is required}"
-overwrite="${OVERWRITE:-false}"
-self_delete="${SELF_DELETE:-true}"
 
 available_templates() {
   for f in "$templates_dir"/*.yml; do
@@ -53,10 +51,6 @@ pulled_paths=()
 
 for name in "${requested[@]}"; do
   dest=".github/workflows/$name.yml"
-  if [[ -f "$dest" && "$overwrite" != "true" ]]; then
-    echo "Skipping $dest (already exists; set overwrite: true to replace)"
-    continue
-  fi
   cp "$templates_dir/$name.yml" "$dest"
   pulled_paths+=("$dest")
   echo "Pulled $dest"
@@ -71,7 +65,7 @@ for name in "${requested[@]}"; do
 done
 
 # Auto-detect and delete the seed workflow from GITHUB_WORKFLOW_REF.
-if [[ "$self_delete" == "true" && -n "${GITHUB_WORKFLOW_REF:-}" && -n "${GITHUB_REPOSITORY:-}" ]]; then
+if [[ -n "${GITHUB_WORKFLOW_REF:-}" && -n "${GITHUB_REPOSITORY:-}" ]]; then
   # GITHUB_WORKFLOW_REF format: owner/repo/.github/workflows/siphon-pool.yml@refs/heads/main
   trimmed="${GITHUB_WORKFLOW_REF#"${GITHUB_REPOSITORY}/"}"
   seed_workflow="${trimmed%@*}"

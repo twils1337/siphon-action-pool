@@ -59,8 +59,6 @@ Pass `all` to pull every template in the pool.
 
 ## Action inputs
 
-| Input | Default | Description |
-| --- | --- | --- |
-| `actions` | *(required)* | Comma-, space-, or newline-separated action names (`.yml` suffix optional), or `all`. |
-| `overwrite` | `"false"` | Overwrite existing files in `.github/workflows/` if present. |
-| `self_delete` | `"true"` | Delete the seed workflow file after pulling the requested actions. |
+| Input | Description |
+| --- | --- |
+| `actions` | *(required)* Comma-, space-, or newline-separated action names (`.yml` suffix optional), or `all`. Existing workflows with matching names are overwritten, and the seed workflow deletes itself after committing. |
