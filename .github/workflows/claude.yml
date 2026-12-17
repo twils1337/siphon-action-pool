@@ -1,0 +1,62 @@
+# Reusable Claude GitHub bot workflow: mention @claude in an issue, a pull
+# request comment or a review and Claude Code works on it in GitHub Actions.
+# Its comments and commits come from the Claude GitHub App, not your account.
+#
+# Caller setup:
+#   1. Install the Claude GitHub App on the target repository:
+#      https://github.com/apps/claude
+#   2. Save your token as repository secret CLAUDE_CODE_OAUTH_TOKEN.
+#   3. Add a thin caller workflow on the default branch triggering on
+#      issue_comment, pull_request_review_comment, pull_request_review, issues
+#      that calls:
+#        uses: twils1337/action-pool/.github/workflows/claude.yml@main
+#        secrets: inherit
+#
+# Required caller permissions:
+#   contents: write, pull-requests: write, issues: write, id-token: write, actions: read
+name: Claude
+
+on:
+  workflow_call:
+    inputs:
+      model:
+        description: Claude model alias or ID
+        type: string
+        default: opus
+      effort:
+        description: Reasoning effort (low, medium, high, xhigh, max)
+        type: string
+        default: medium
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+
+jobs:
+  claude:
+    if: |
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
+      (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # A pull request opened by claude[bot] fails the action's write-access
+          # check (an app can't be a collaborator), which blocks running tests
+          # and builds from its checkout. Trust only those; others stay restricted.
+          restrict_untrusted_prs: ${{ (github.event.issue.user.login || github.event.pull_request.user.login) == 'claude[bot]' && 'false' || 'true' }}
+          claude_args: |
+            --model ${{ inputs.model }}
+            --effort ${{ inputs.effort }}
+            --allowedTools "Bash(gh pr create:*)"

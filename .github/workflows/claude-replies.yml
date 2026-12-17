@@ -1,0 +1,74 @@
+# Reusable workflow: Claude bot replies to pull request review comments (and
+# resolves their threads) when a Claude Code session asks it to over GitHub's
+# API (repository_dispatch: claude-review-replies), so replies come from
+# claude[bot] rather than the session owner's account.
+#
+# Dispatch payload:
+#   {"event_type": "claude-review-replies",
+#    "client_payload": {"pr": 11, "replies": [
+#      {"comment_id": 123, "body": "…markdown…", "resolve": true}]}}
+#
+# Required caller permissions:
+#   contents: read, pull-requests: write, id-token: write
+name: Claude replies to review comments
+
+on:
+  workflow_call:
+    inputs:
+      model:
+        description: Claude model alias or ID
+        type: string
+        default: haiku
+      action_pool_ref:
+        description: Ref of twils1337/action-pool to fetch scripts/review-replies.sh from
+        type: string
+        default: main
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+
+jobs:
+  reply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+      # Fetch only the helper script from action-pool into RUNNER_TEMP so
+      # calling repos don't need to copy scripts/review-replies.sh locally.
+      - uses: actions/checkout@v6
+        with:
+          repository: twils1337/action-pool
+          ref: ${{ inputs.action_pool_ref }}
+          path: .action-pool
+          sparse-checkout: scripts/review-replies.sh
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+      - name: Stage helper script outside workspace
+        run: |
+          mkdir -p "$RUNNER_TEMP/action-pool"
+          cp .action-pool/scripts/review-replies.sh "$RUNNER_TEMP/action-pool/review-replies.sh"
+          rm -rf .action-pool
+      # The request goes into a file, never into a shell command line.
+      - name: Save the request
+        env:
+          PAYLOAD: ${{ toJSON(github.event.client_payload) }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/replies"
+          printf '%s' "$PAYLOAD" > "$RUNNER_TEMP/replies/payload.json"
+          jq -e '(.pr | type) == "number" and (.replies | type) == "array"' "$RUNNER_TEMP/replies/payload.json" > /dev/null
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Claude Code sessions send the request through the Claude GitHub App.
+          allowed_bots: "claude"
+          prompt: |
+            Run exactly this command once and report its output. Don't run anything else and don't change any files:
+            bash ${{ runner.temp }}/action-pool/review-replies.sh ${{ runner.temp }}/replies/payload.json
+          claude_args: |
+            --model ${{ inputs.model }}
+            --allowedTools "Bash(bash ${{ runner.temp }}/action-pool/review-replies.sh:*)"
