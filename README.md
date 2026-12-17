@@ -64,6 +64,3 @@ Pass `all` to pull every template in the pool.
 | `actions` | *(required)* | Comma-, space-, or newline-separated action names (`.yml` suffix optional), or `all`. |
 | `overwrite` | `"false"` | Overwrite existing files in `.github/workflows/` if present. |
 | `self_delete` | `"true"` | Delete the seed workflow file after pulling the requested actions. |
-| `seed_workflow` | `""` | Override the seed workflow path to delete (auto-detected from `GITHUB_WORKFLOW_REF` by default). |
-| `commit` | `"true"` | Commit and push the changes as `github-actions[bot]`. |
-| `commit_message` | `""` | Custom commit message (defaults to `ci: pull actions from action-pool (<list>)`). |

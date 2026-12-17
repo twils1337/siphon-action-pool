@@ -13,18 +13,6 @@ inputs:
     description: Delete the seed workflow file after pulling the requested actions.
     required: false
     default: "true"
-  seed_workflow:
-    description: Optional relative path to the seed workflow to delete (auto-detected from GITHUB_WORKFLOW_REF if omitted).
-    required: false
-    default: ""
-  commit:
-    description: Commit and push the pulled workflows (and seed deletion) as github-actions[bot].
-    required: false
-    default: "true"
-  commit_message:
-    description: Custom commit message (auto-generated if omitted).
-    required: false
-    default: ""
 
 runs:
   using: composite
@@ -36,7 +24,4 @@ runs:
         ACTIONS_LIST: ${{ inputs.actions }}
         OVERWRITE: ${{ inputs.overwrite }}
         SELF_DELETE: ${{ inputs.self_delete }}
-        SEED_WORKFLOW: ${{ inputs.seed_workflow }}
-        COMMIT: ${{ inputs.commit }}
-        COMMIT_MESSAGE: ${{ inputs.commit_message }}
       run: bash "$ACTION_PATH/scripts/pull-actions.sh"

@@ -9,9 +9,6 @@ templates_dir="$action_path/templates"
 actions_raw="${ACTIONS_LIST:?ACTIONS_LIST is required}"
 overwrite="${OVERWRITE:-false}"
 self_delete="${SELF_DELETE:-true}"
-seed_workflow="${SEED_WORKFLOW:-}"
-do_commit="${COMMIT:-true}"
-commit_message="${COMMIT_MESSAGE:-}"
 
 available_templates() {
   for f in "$templates_dir"/*.yml; do
@@ -52,7 +49,6 @@ if [[ ${#invalid[@]} -gt 0 ]]; then
 fi
 
 mkdir -p .github/workflows
-pulled=()
 pulled_paths=()
 
 for name in "${requested[@]}"; do
@@ -62,7 +58,6 @@ for name in "${requested[@]}"; do
     continue
   fi
   cp "$templates_dir/$name.yml" "$dest"
-  pulled+=("$name")
   pulled_paths+=("$dest")
   echo "Pulled $dest"
 
@@ -75,15 +70,13 @@ for name in "${requested[@]}"; do
   fi
 done
 
-# Auto-detect the seed workflow from GITHUB_WORKFLOW_REF if not explicitly passed.
-if [[ "$self_delete" == "true" ]]; then
-  if [[ -z "$seed_workflow" && -n "${GITHUB_WORKFLOW_REF:-}" && -n "${GITHUB_REPOSITORY:-}" ]]; then
-    # GITHUB_WORKFLOW_REF format: owner/repo/.github/workflows/seed.yml@refs/heads/main
-    trimmed="${GITHUB_WORKFLOW_REF#"${GITHUB_REPOSITORY}/"}"
-    seed_workflow="${trimmed%@*}"
-  fi
+# Auto-detect and delete the seed workflow from GITHUB_WORKFLOW_REF.
+if [[ "$self_delete" == "true" && -n "${GITHUB_WORKFLOW_REF:-}" && -n "${GITHUB_REPOSITORY:-}" ]]; then
+  # GITHUB_WORKFLOW_REF format: owner/repo/.github/workflows/siphon-pool.yml@refs/heads/main
+  trimmed="${GITHUB_WORKFLOW_REF#"${GITHUB_REPOSITORY}/"}"
+  seed_workflow="${trimmed%@*}"
 
-  if [[ -n "$seed_workflow" && "$seed_workflow" == .github/workflows/* && -f "$seed_workflow" ]]; then
+  if [[ "$seed_workflow" == .github/workflows/* && -f "$seed_workflow" ]]; then
     is_pulled=false
     for p in "${pulled_paths[@]}"; do
       if [[ "$p" == "$seed_workflow" ]]; then
@@ -100,10 +93,6 @@ if [[ "$self_delete" == "true" ]]; then
   fi
 fi
 
-if [[ "$do_commit" != "true" ]]; then
-  exit 0
-fi
-
 git add -A .github
 if git diff --cached --quiet; then
   echo "No workflow changes to commit."
@@ -113,16 +102,7 @@ fi
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-if [[ -z "$commit_message" ]]; then
-  if [[ ${#pulled[@]} -gt 0 ]]; then
-    joined=$(IFS=', '; echo "${pulled[*]}")
-    commit_message="ci: pull actions from action-pool ($joined)"
-  else
-    commit_message="ci: clean up action-pool seed workflow"
-  fi
-fi
-
-git commit -m "$commit_message"
+git commit -m "Siphoning actions from pool..."
 
 if ! git push; then
   echo "::error::Failed to push workflow changes. GitHub blocks the default GITHUB_TOKEN from modifying .github/workflows/*. Pass a PAT or GitHub App token with the 'workflow' scope to actions/checkout (e.g. token: \${{ secrets.ACTION_POOL_TOKEN }})."
