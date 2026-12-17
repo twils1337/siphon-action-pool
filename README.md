@@ -43,17 +43,17 @@ jobs:
 
 ## Available actions
 
-| Name | Description | Source |
-| --- | --- | --- |
-| `claude` | Mention `@claude` in issues, PR comments, or reviews to run Claude Code in Actions. | `megalodon` (newest) |
-| `claude-pr` | Open a PR as `claude[bot]` via `repository_dispatch` (`claude-open-pr`). | `megalodon` / `doc-tRust` |
-| `claude-replies` | Reply to PR review comments and resolve threads as `claude[bot]` via `repository_dispatch` (`claude-review-replies`). Also pulls `.github/scripts/review-replies.sh`. | `megalodon` |
-| `semver-label` | Auto-label PRs (`semver:major\|minor\|patch\|none`) via `scripts/release/label.mjs`. | `megalodon` |
-| `rust-electron-ci` | Cross-platform Rust (`fmt`, `clippy`, `test`) + Node/pnpm/Electron CI with comment-gated PR runs (`"test"`). | `megalodon` |
-| `electron-package-check` | Build and smoke-test Windows NSIS and Linux AppImage/deb installers on packaging changes. | `megalodon` |
-| `electron-release` | Semantic-versioned GitHub release with Claude-summarized release notes and Windows/Linux installer builds. | `megalodon` |
-| `windows-powershell-test` | Run Windows PowerShell test suite (`.\tests\run-tests.ps1`), installing Tailscale via winget. | `windows-config` |
-| `linux-config-test` | Run Python `ruff` + `unittest` and Ubuntu container e2e tests for `config-me`. | `linux-config` |
+| Name | Description |
+| --- | --- |
+| `claude` | Mention `@claude` in issues, PR comments, or reviews to run Claude Code in Actions. |
+| `claude-pr` | Open a PR as `claude[bot]` via `repository_dispatch` (`claude-open-pr`). |
+| `claude-replies` | Reply to PR review comments and resolve threads as `claude[bot]` via `repository_dispatch` (`claude-review-replies`). Also pulls `.github/scripts/review-replies.sh`. |
+| `semver-label` | Auto-label PRs (`semver:major\|minor\|patch\|none`) via `scripts/release/label.mjs`. |
+| `rust-electron-ci` | Cross-platform Rust (`fmt`, `clippy`, `test`) + Node/pnpm/Electron CI with comment-gated PR runs (`"test"`). |
+| `electron-package-check` | Build and smoke-test Windows NSIS and Linux AppImage/deb installers on packaging changes. |
+| `electron-release` | Semantic-versioned GitHub release with Claude-summarized release notes and Windows/Linux installer builds. |
+| `windows-powershell-test` | Run Windows PowerShell test suite (`.\tests\run-tests.ps1`), installing Tailscale via winget. |
+| `linux-config-test` | Run Python `ruff` + `unittest` and Ubuntu container e2e tests for `config-me`. |
 
 Pass `all` to pull every template in the pool.
 
