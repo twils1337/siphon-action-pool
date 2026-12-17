@@ -52,6 +52,7 @@ jobs:
 | `rust-electron-ci` | Cross-platform Rust (`fmt`, `clippy`, `test`) + Node/pnpm/Electron CI with comment-gated PR runs (`"test"`). |
 | `electron-package-check` | Build and smoke-test Windows NSIS and Linux AppImage/deb installers on packaging changes. |
 | `electron-release` | Semantic-versioned GitHub release with Claude-summarized release notes and Windows/Linux installer builds. |
+| `release-channel` | One release channel (stable or beta) that calls `electron-release`, so each channel gets its own build status badge. Copy it once per channel (`release-stable.yml`, `release-beta.yml`) and make `electron-release` callable with `workflow_call`; see the template's header. |
 | `windows-powershell-test` | Run Windows PowerShell test suite (`.\tests\run-tests.ps1`), installing Tailscale via winget. |
 | `linux-config-test` | Run Python `ruff` + `unittest` and Ubuntu container e2e tests for `config-me`. |
 
