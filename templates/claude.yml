@@ -1,0 +1,60 @@
+# Claude GitHub bot: mention @claude in an issue, a pull request comment or a
+# review and Claude Code works on it in GitHub Actions. Its comments and
+# commits come from the Claude GitHub App, not from your account.
+#
+# Setup (repository admin):
+#   1. Install the Claude GitHub App on this repository: https://github.com/apps/claude
+#   2. Create a token for your Claude subscription by running `claude setup-token`
+#      locally, and save it as the repository secret CLAUDE_CODE_OAUTH_TOKEN
+#      (Settings > Secrets and variables > Actions). To use an Anthropic API key
+#      instead (billed per token), save it as ANTHROPIC_API_KEY and swap the
+#      commented line below.
+#   3. This file must be on the default branch (main) for comments to trigger it.
+#
+# Only users with write access to the repository can trigger it.
+name: Claude
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+  issues:
+    types: [opened, assigned]
+
+jobs:
+  claude:
+    if: |
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
+      (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # A pull request opened by claude[bot] fails the action's write-access
+          # check (an app can't be a collaborator), which blocks running tests
+          # and builds from its checkout. Trust only those; others stay restricted.
+          restrict_untrusted_prs: ${{ (github.event.issue.user.login || github.event.pull_request.user.login) == 'claude[bot]' && 'false' || 'true' }}
+          # anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Claude Code CLI flags: "opus" is always the latest Opus model;
+          # --effort sets its reasoning effort (low, medium, high, xhigh, max).
+          # --allowedTools lets it open pull requests itself (as claude[bot]),
+          # so they can be approved like anyone else's.
+          claude_args: |
+            --model opus
+            --effort medium
+            --allowedTools "Bash(gh pr create:*)"

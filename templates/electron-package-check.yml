@@ -1,0 +1,194 @@
+# Builds and tests the installers when a change touches how they are made, so
+# a broken installer shows up before a release rather than in the Release
+# workflow. Runs after merges to main that touch those paths, and on a pull
+# request only when a maintainer comments exactly "test" (and the PR touches
+# them). The installers are attached to the run as artifacts for trying out.
+name: Package check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/desktop/electron-builder.yml
+      - apps/desktop/package.json
+      - apps/desktop/build/**
+      - apps/desktop/src/main/**
+      - pnpm-lock.yaml
+      - scripts/release/**
+      - .github/workflows/release.yml
+      - .github/workflows/package-check.yml
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  statuses: write
+  pull-requests: read
+
+concurrency:
+  group: package-${{ github.event.issue.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Decides whether to run and which commit to build.
+  gate:
+    name: Gate
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request &&
+       github.event.comment.body == 'test' &&
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.pr.outputs.run || 'true' }}
+      sha: ${{ steps.pr.outputs.sha || github.sha }}
+      pr: ${{ github.event.issue.number || 0 }}
+    steps:
+      - name: Check the PR touches packaging
+        id: pr
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        # Same paths as the push trigger above.
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          pattern='^(apps/desktop/electron-builder\.yml|apps/desktop/package\.json|apps/desktop/build/|apps/desktop/src/main/|pnpm-lock\.yaml|scripts/release/|\.github/workflows/(release|package-check)\.yml)'
+          files=$(for page in 1 2 3 4 5 6 7 8 9 10; do
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100&page=$page" --jq '.[].filename'
+          done)
+          if grep -Eq "$pattern" <<< "$files"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state=pending -f context="Package check" \
+              -f description="Running (requested by comment)" -f target_url="$RUN_URL" > /dev/null
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "This PR doesn't change how the installers are made; skipping."
+          fi
+
+  package:
+    name: Installers (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            target: --win
+          # The two Linux formats build in parallel.
+          - name: Linux AppImage
+            os: ubuntu-24.04
+            target: --linux AppImage
+          - name: Linux deb
+            os: ubuntu-24.04
+            target: --linux deb
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build the native addon and the app
+        run: pnpm build
+
+      - name: Fetch the Git to bundle
+        run: node scripts/release/fetch-git.mjs
+
+      - name: Build the installers
+        shell: bash
+        # Light compression: these installers are only for checking, so build them fast.
+        run: pnpm --filter @megalodon/desktop exec electron-builder ${{ matrix.target }} --publish never -c.compression=store "-c.extraMetadata.version=0.0.0-pr.${{ needs.gate.outputs.pr }}"
+
+      # Install the way a user would (silently), check the app starts, reads a
+      # repository and runs git (installed, then bundled with git hidden from
+      # PATH), reinstall over it, then uninstall.
+      - name: Test the Windows installer
+        if: matrix.name == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-ChildItem apps/desktop/release/*-setup-x64.exe | Select-Object -First 1
+          $exe = "$env:LOCALAPPDATA\Programs\Megalodon\megalodon.exe"
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+          function Install { $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru; if ($p.ExitCode) { throw "setup exited $($p.ExitCode)" } }
+          function Smoke($name, $path) {
+            $out = Join-Path $env:RUNNER_TEMP "$name.json"
+            $env:MEGALODON_SMOKE_TEST = $out
+            $env:MEGALODON_SMOKE_REPO = $env:GITHUB_WORKSPACE
+            $saved = $env:PATH; $env:PATH = $path
+            try { $p = Start-Process $exe -Wait -PassThru } finally { $env:PATH = $saved }
+            $result = Get-Content $out -Raw | ConvertFrom-Json
+            Write-Host "$name -> $($result | ConvertTo-Json -Compress)"
+            if ($p.ExitCode -ne 0 -or -not $result.ok) { throw "$name smoke test failed" }
+            return $result
+          }
+
+          Install
+          if (-not (Test-Path $exe)) { throw 'app not installed' }
+          $entry = Get-ItemProperty $key | Where-Object DisplayName -like 'Megalodon*'
+          if (-not $entry) { throw 'no Apps & features entry' }
+          Write-Host "Installed $($entry.DisplayName) $($entry.DisplayVersion)"
+
+          $system = Smoke 'installed-git' $env:PATH
+          if ($system.gitSource -ne 'system') { throw "expected the installed git, got $($system.gitSource)" }
+          $noGit = ($env:PATH -split ';' | Where-Object { -not (Test-Path (Join-Path $_ 'git.exe')) }) -join ';'
+          $bundled = Smoke 'bundled-git' $noGit
+          if ($bundled.gitSource -ne 'bundled') { throw "expected the bundled git, got $($bundled.gitSource)" }
+
+          Install # reinstall / upgrade in place
+          Smoke 'reinstalled' $env:PATH | Out-Null
+
+          $entry = Get-ItemProperty $key | Where-Object DisplayName -like 'Megalodon*'
+          Start-Process cmd.exe -ArgumentList '/c', $entry.QuietUninstallString -Wait
+          # The uninstaller relaunches itself from %TEMP%, so wait for it to finish.
+          for ($i = 0; $i -lt 30 -and (Test-Path $exe); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $exe) { throw 'app still installed after uninstall' }
+          if (Get-ItemProperty $key | Where-Object DisplayName -like 'Megalodon*') { throw 'Apps & features entry left behind' }
+          Write-Host 'Install, launch, bundled git, reinstall and uninstall all work.'
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ strategy.job-index }}-${{ matrix.os }}
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.AppImage
+            apps/desktop/release/*.deb
+            apps/desktop/release/latest*.yml
+          retention-days: 7
+
+  # Puts the result on the PR's commit when the run came from a comment.
+  report:
+    name: Report
+    needs: [gate, package]
+    if: always() && github.event_name == 'issue_comment' && needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.gate.outputs.sha }}
+          OK: ${{ needs.package.result == 'success' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$OK" = true ]; then state=success; text="Passed"; else state=failure; text="Failed"; fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=$state -f context="Package check" \
+            -f description="$text (requested by comment)" -f target_url="$RUN_URL" > /dev/null

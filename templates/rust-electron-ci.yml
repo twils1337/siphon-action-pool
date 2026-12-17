@@ -1,0 +1,153 @@
+name: CI
+
+# Runs after every merge to main, and on a pull request only when a
+# maintainer comments exactly "test" on it (saves Actions minutes). On a
+# comment, the run checks out the PR's head commit and reports its result on
+# that commit as the "CI" status, so it shows on the PR.
+on:
+  push:
+    branches: [main]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  statuses: write
+  issues: write
+
+concurrency:
+  group: ci-${{ github.event.issue.number || github.ref }}
+  cancel-in-progress: true
+
+# Independent checks run as separate jobs so they finish in parallel. Each
+# job restores the same Rust build cache (Swatinem/rust-cache), so splitting
+# them costs little extra compiling.
+jobs:
+  # Decides whether to run and which commit to test.
+  gate:
+    name: Gate
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.issue.pull_request &&
+       github.event.comment.body == 'test' &&
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.pr.outputs.sha || github.sha }}
+    steps:
+      - name: Find the PR's head commit
+        id: pr
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+          COMMENT: ${{ github.event.comment.id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT/reactions" -f content=rocket > /dev/null
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state=pending -f context=CI \
+            -f description="Running (requested by comment)" -f target_url="$RUN_URL" > /dev/null
+
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    needs: gate
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Rust format
+        run: cargo fmt --all --check
+
+      - name: Rust lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust tests
+        run: cargo test --workspace
+
+  app:
+    name: App (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    needs: gate
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # Debug build: shares compiled dependencies with the Rust job through the
+      # cache (see .cargo/config.toml); a release build with LTO compiles
+      # everything again.
+      - name: Build native addon
+        run: pnpm --filter @megalodon/native build:debug
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: JS tests
+        run: pnpm -r test
+
+      - name: Build desktop app
+        run: pnpm --filter @megalodon/desktop build
+
+  release-scripts:
+    name: Release scripts
+    needs: gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Release script tests
+        run: node --test scripts/release/release.test.mjs
+
+  # Puts the result on the PR's commit when the run came from a comment.
+  report:
+    name: Report
+    needs: [gate, rust, app, release-scripts]
+    if: always() && github.event_name == 'issue_comment' && needs.gate.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.gate.outputs.sha }}
+          OK: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$OK" = true ]; then state=success; text="Passed"; else state=failure; text="Failed"; fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=$state -f context=CI \
+            -f description="$text (requested by comment)" -f target_url="$RUN_URL" > /dev/null

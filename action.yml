@@ -1,0 +1,42 @@
+name: Pull actions from action-pool
+description: Downloads selected standalone GitHub Actions workflow templates from twils1337/action-pool, commits them as github-actions[bot], and deletes the seed workflow.
+
+inputs:
+  actions:
+    description: Comma-, space-, or newline-separated workflow names to pull (e.g. "claude, claude-pr") or "all".
+    required: true
+  overwrite:
+    description: Overwrite existing files in .github/workflows/ if they already exist.
+    required: false
+    default: "false"
+  self_delete:
+    description: Delete the seed workflow file after pulling the requested actions.
+    required: false
+    default: "true"
+  seed_workflow:
+    description: Optional relative path to the seed workflow to delete (auto-detected from GITHUB_WORKFLOW_REF if omitted).
+    required: false
+    default: ""
+  commit:
+    description: Commit and push the pulled workflows (and seed deletion) as github-actions[bot].
+    required: false
+    default: "true"
+  commit_message:
+    description: Custom commit message (auto-generated if omitted).
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Pull workflows from action-pool
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        ACTIONS_LIST: ${{ inputs.actions }}
+        OVERWRITE: ${{ inputs.overwrite }}
+        SELF_DELETE: ${{ inputs.self_delete }}
+        SEED_WORKFLOW: ${{ inputs.seed_workflow }}
+        COMMIT: ${{ inputs.commit }}
+        COMMIT_MESSAGE: ${{ inputs.commit_message }}
+      run: bash "$ACTION_PATH/scripts/pull-actions.sh"

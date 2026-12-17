@@ -1,0 +1,26 @@
+# Labels each pull request into main or beta with the release it would make
+# (semver:major, semver:minor, semver:patch or semver:none), worked out from
+# the branch prefix and title like the release does (see RELEASING.md).
+# A semver label you add yourself wins and is left alone.
+name: Semver label
+
+on:
+  pull_request:
+    types: [opened, reopened, edited]
+    branches: [main, beta]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/release
+      - run: node scripts/release/label.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
