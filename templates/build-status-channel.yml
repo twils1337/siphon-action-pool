@@ -1,5 +1,6 @@
-# One release channel (stable or beta), so each channel gets its own build
-# status badge.
+# Build status for one release channel (stable or beta). Each copy of this
+# file runs the release for its channel's branch, so each channel gets its own
+# build status badge.
 #
 # Copy this file once per channel:
 #
