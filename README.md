@@ -56,7 +56,7 @@ jobs:
 | `windows-powershell-test` | Run Windows PowerShell test suite (`.\tests\run-tests.ps1`), installing Tailscale via winget. |
 | `linux-config-test` | Run Python `ruff` + `unittest` and Ubuntu container e2e tests for `config-me`. |
 
-Pass `all` to pull every template in the pool.
+Pass `all` to pull every template in the pool. `build-status-channel` needs setting up before it works (one copy per channel, and `electron-release` switched to `workflow_call`; see its header).
 
 ## Action inputs
 
