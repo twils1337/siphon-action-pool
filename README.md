@@ -18,12 +18,12 @@ Central pool of reusable GitHub Actions workflows (`workflow_call`). Any reposit
 
 ## Usage
 
-Add a thin caller file in the target repo's `.github/workflows/` directory for **only** the workflows that repo needs. You can pin `@main` or a specific commit SHA / tag.
+Add a **single** `.github/workflows/action-pool.yml` file to the target repository that enables only the triggers and jobs that repository needs. You can pin `@main` or a specific commit SHA / tag.
 
-### Example: Claude bot (`claude.yml`)
+### Example: Single `.github/workflows/action-pool.yml` pulling only `claude` + `claude-pr`
 
 ```yaml
-name: Claude
+name: Action Pool
 
 on:
   issue_comment:
@@ -34,9 +34,16 @@ on:
     types: [submitted]
   issues:
     types: [opened, assigned]
+  repository_dispatch:
+    types: [claude-open-pr]
 
 jobs:
   claude:
+    if: >-
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
+      (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
     uses: twils1337/action-pool/.github/workflows/claude.yml@main
     permissions:
       contents: write
@@ -45,19 +52,9 @@ jobs:
       id-token: write
       actions: read
     secrets: inherit
-```
 
-### Example: Claude opens a PR (`claude-pr.yml`)
-
-```yaml
-name: Claude opens a pull request
-
-on:
-  repository_dispatch:
-    types: [claude-open-pr]
-
-jobs:
-  open-pr:
+  claude-pr:
+    if: github.event_name == 'repository_dispatch' && github.event.action == 'claude-open-pr'
     uses: twils1337/action-pool/.github/workflows/claude-pr.yml@main
     permissions:
       contents: read
@@ -66,70 +63,4 @@ jobs:
     secrets: inherit
 ```
 
-### Example: Claude replies to review comments (`claude-replies.yml`)
-
-```yaml
-name: Claude replies to review comments
-
-on:
-  repository_dispatch:
-    types: [claude-review-replies]
-
-jobs:
-  reply:
-    uses: twils1337/action-pool/.github/workflows/claude-replies.yml@main
-    permissions:
-      contents: read
-      pull-requests: write
-      id-token: write
-    secrets: inherit
-```
-
-### Example: Semver label (`semver-label.yml`)
-
-```yaml
-name: Semver label
-
-on:
-  pull_request:
-    types: [opened, reopened, edited]
-    branches: [main, beta]
-
-jobs:
-  label:
-    uses: twils1337/action-pool/.github/workflows/semver-label.yml@main
-    permissions:
-      contents: read
-      issues: write
-      pull-requests: write
-```
-
-### Example: Windows PowerShell test (`windows-powershell-test.yml`)
-
-```yaml
-name: test
-
-on:
-  pull_request:
-    branches: [main]
-  workflow_dispatch:
-
-jobs:
-  windows:
-    uses: twils1337/action-pool/.github/workflows/windows-powershell-test.yml@main
-```
-
-### Example: Linux config test (`linux-config-test.yml`)
-
-```yaml
-name: test
-
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
-
-jobs:
-  test:
-    uses: twils1337/action-pool/.github/workflows/linux-config-test.yml@main
-```
+Add or remove jobs (and their matching `on:` triggers) in that single file to control exactly which workflows from `twils1337/action-pool` a repository uses.

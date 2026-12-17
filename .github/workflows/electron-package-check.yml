@@ -38,27 +38,38 @@ jobs:
       sha: ${{ steps.pr.outputs.sha || github.sha }}
       pr: ${{ github.event.issue.number || 0 }}
     steps:
-      - name: Check the PR touches packaging
+      - name: Check the PR or push touches packaging
         id: pr
-        if: github.event_name == 'issue_comment'
+        if: github.event_name == 'issue_comment' || github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
           PR: ${{ github.event.issue.number }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          pattern='^(apps/desktop/electron-builder\.yml|apps/desktop/package\.json|apps/desktop/build/|apps/desktop/src/main/|pnpm-lock\.yaml|scripts/release/|\.github/workflows/(release|package-check)\.yml)'
-          files=$(for page in 1 2 3 4 5 6 7 8 9 10; do
-            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100&page=$page" --jq '.[].filename'
-          done)
+          pattern='^(apps/desktop/electron-builder\.yml|apps/desktop/package\.json|apps/desktop/build/|apps/desktop/src/main/|pnpm-lock\.yaml|scripts/release/|\.github/workflows/(release|package-check|action-pool)\.yml)'
+          if [ "$EVENT_NAME" = "issue_comment" ]; then
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+            files=$(for page in 1 2 3 4 5 6 7 8 9 10; do
+              gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100&page=$page" --jq '.[].filename'
+            done)
+          else
+            sha="$SHA"
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+            files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$SHA" --jq '.files[].filename' 2>/dev/null || true)
+          fi
           if grep -Eq "$pattern" <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-            gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state=pending -f context="Package check" \
-              -f description="Running (requested by comment)" -f target_url="$RUN_URL" > /dev/null
+            if [ "$EVENT_NAME" = "issue_comment" ]; then
+              gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state=pending -f context="Package check" \
+                -f description="Running (requested by comment)" -f target_url="$RUN_URL" > /dev/null
+            fi
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "This PR doesn't change how the installers are made; skipping."
+            echo "This change doesn't touch how the installers are made; skipping."
           fi
 
   package:
