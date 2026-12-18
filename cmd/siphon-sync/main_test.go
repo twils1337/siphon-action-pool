@@ -1,0 +1,434 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const sampleWorkflow = `name: Example
+on:
+  workflow_dispatch:
+    inputs:
+      level:
+        type: choice
+        options: [one, two]
+        default: one
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run
+        run: echo example
+`
+
+type fixture struct {
+	t          *testing.T
+	pool       string
+	source     string
+	target     string
+	remote     string
+	workflow   string
+	dispatcher string
+	config     string
+	template   string
+	env        map[string]string
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	root := t.TempDir()
+	f := &fixture{
+		t:          t,
+		pool:       filepath.Join(root, "pool"),
+		source:     filepath.Join(root, "pool", "templates"),
+		target:     filepath.Join(root, "working"),
+		remote:     filepath.Join(root, "origin"),
+		workflow:   ".github/workflows/sample.yml",
+		dispatcher: ".github/workflows/siphon-pool.yml",
+		config:     "siphon-config.yml",
+	}
+	f.template = filepath.Join(f.source, "sample.yml")
+
+	if err := os.MkdirAll(f.source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.target, ".github/workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(f.target); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	f.git("init", "--bare", f.remote)
+	f.git("init", "-b", "trunk")
+	f.git("config", "user.name", "fixture")
+	f.git("config", "user.email", "fixture@example.test")
+	f.git("remote", "add", "origin", f.remote)
+
+	f.write(f.dispatcher, "consumer dispatcher")
+	f.write(f.config, "actions:\n  - sample\n")
+	f.save()
+	f.git("push", "origin", "HEAD:refs/heads/trunk")
+	f.write(f.template, sampleWorkflow)
+
+	f.env = map[string]string{
+		"ACTION_PATH":       f.pool,
+		"ACTIONS_LIST":      "",
+		"CONFIG_PATH":       "siphon-config.yml",
+		"DEFAULT_BRANCH":    "trunk",
+		"GITHUB_REF":        "refs/heads/trunk",
+		"GH_TOKEN":          "fixture",
+		"GITHUB_REPOSITORY": "fixture/consumer",
+		"WORKDIR":           "",
+	}
+	return f
+}
+
+func (f *fixture) git(args ...string) string {
+	f.t.Helper()
+	out, errOut, code, err := runCmd("git", "", args...)
+	if err != nil || code != 0 {
+		f.t.Fatalf("git %v failed (%d): %v %s", args, code, err, errOut)
+	}
+	return strings.TrimSpace(out)
+}
+
+func (f *fixture) write(path, content string) {
+	f.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) read(path string) string {
+	f.t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return string(data)
+}
+
+func (f *fixture) save() {
+	f.t.Helper()
+	f.git("add", "-A")
+	f.git("commit", "-m", "Fixture change")
+}
+
+func (f *fixture) syncWith(r *runner, overrides map[string]string) error {
+	f.t.Helper()
+	for k, v := range f.env {
+		f.t.Setenv(k, v)
+	}
+	for k, v := range overrides {
+		f.t.Setenv(k, v)
+	}
+	return r.run()
+}
+
+func (f *fixture) sync(overrides map[string]string) {
+	f.t.Helper()
+	if err := f.syncWith(defaultRunner(), overrides); err != nil {
+		f.t.Fatalf("sync failed: %v", err)
+	}
+}
+
+func TestInstallNoopAndMergePreserveCustomDefaults(t *testing.T) {
+	f := newFixture(t)
+	f.sync(nil)
+
+	head := f.git("rev-parse", "HEAD")
+	remote := strings.Fields(f.git("ls-remote", "origin", "refs/heads/trunk"))[0]
+	if head != remote {
+		t.Fatalf("expected HEAD %s to match remote %s", head, remote)
+	}
+	if got := f.read(f.workflow); got != sampleWorkflow {
+		t.Fatalf("unexpected workflow content:\n%s", got)
+	}
+	if got := f.read(f.dispatcher); got != "consumer dispatcher" {
+		t.Fatalf("dispatcher modified: %q", got)
+	}
+	changes, reviews, err := propose(f.source, "all")
+	if err != nil || len(changes) != 0 || len(reviews) != 0 {
+		t.Fatalf("expected no-op, got changes=%d reviews=%d err=%v", len(changes), len(reviews), err)
+	}
+
+	custom := strings.ReplaceAll(sampleWorkflow, "default: one", "default: 'two'")
+	custom = strings.ReplaceAll(custom, "echo example", "echo local")
+	f.write(f.workflow, custom)
+	f.save()
+	f.git("push", "origin", "HEAD:refs/heads/trunk")
+
+	upstream := strings.ReplaceAll(sampleWorkflow, "[one, two]", "[one, two, three]")
+	upstream = strings.ReplaceAll(upstream, "default: one", "default: three\n      extra:\n        type: boolean\n        default: false")
+	upstream += "      - name: New upstream step\n        run: echo upstream\n"
+	f.write(f.template, upstream)
+
+	f.sync(nil)
+	merged := f.read(f.workflow)
+	for _, want := range []string{"default: 'two'", "extra:", "echo local", "echo upstream"} {
+		if !strings.Contains(merged, want) {
+			t.Fatalf("merged workflow missing %q:\n%s", want, merged)
+		}
+	}
+	changes, reviews, err = propose(f.source, "sample")
+	if err != nil || len(changes) != 0 || len(reviews) != 0 {
+		t.Fatalf("expected clean state after merge, got changes=%d reviews=%d err=%v", len(changes), len(reviews), err)
+	}
+}
+
+func TestConflictReviewReusedWithoutPushingOrAdvancingBaseline(t *testing.T) {
+	f := newFixture(t)
+	f.sync(nil)
+
+	f.write(f.workflow, strings.ReplaceAll(sampleWorkflow, "echo example", "echo local"))
+	f.save()
+	f.git("push", "origin", "HEAD:refs/heads/trunk")
+	previous := f.git("rev-parse", "HEAD")
+
+	f.write(f.template, strings.ReplaceAll(sampleWorkflow, "echo example", "echo upstream"))
+
+	var createCalls [][]string
+	r := defaultRunner()
+	r.ghFn = func(args ...string) (string, string, int, error) {
+		if len(args) >= 2 && args[0] == "pr" && args[1] == "list" {
+			if len(createCalls) > 0 {
+				return `[{"url":"existing review"}]`, "", 0, nil
+			}
+			return `[]`, "", 0, nil
+		}
+		if len(args) >= 2 && args[0] == "pr" && args[1] == "create" {
+			createCalls = append(createCalls, append([]string(nil), args...))
+			return "", "", 0, nil
+		}
+		return "", "unexpected gh call", 1, nil
+	}
+
+	if err := f.syncWith(r, nil); err != nil {
+		t.Fatalf("first conflict sync failed: %v", err)
+	}
+	f.git("reset", "--hard", previous)
+	if err := f.syncWith(r, nil); err != nil {
+		t.Fatalf("second conflict sync failed: %v", err)
+	}
+
+	if len(createCalls) != 1 {
+		t.Fatalf("expected 1 PR creation, got %d", len(createCalls))
+	}
+	for _, arg := range createCalls[0] {
+		if arg == "--draft" {
+			t.Fatal("review PR must not be a draft")
+		}
+	}
+
+	reviewSHA := strings.Fields(f.git("ls-remote", "origin", "refs/heads/siphon/review-*"))[0]
+	reportRaw := f.git("show", reviewSHA+":.github/siphon/review/sample.json")
+	var report reviewReport
+	if err := json.Unmarshal([]byte(reportRaw), &report); err != nil {
+		t.Fatalf("invalid review JSON: %v", err)
+	}
+	if !strings.Contains(report.Candidate[f.workflow].Text, "echo local") {
+		t.Fatalf("expected candidate to preserve local edit")
+	}
+	if !strings.Contains(report.NextBaseline.Files[f.workflow].Text, "echo upstream") {
+		t.Fatalf("expected next_baseline to hold upstream template")
+	}
+	if remote := strings.Fields(f.git("ls-remote", "origin", "refs/heads/trunk"))[0]; remote != previous {
+		t.Fatalf("default branch should not have advanced: got %s want %s", remote, previous)
+	}
+}
+
+func TestRemovalAndIncompatibleDefaultKeepCustomizedFiles(t *testing.T) {
+	f := newFixture(t)
+	f.sync(nil)
+
+	f.write(f.workflow, strings.ReplaceAll(sampleWorkflow, "default: one", "default: two"))
+	f.write(f.template, strings.ReplaceAll(sampleWorkflow, "[one, two]", "[one]"))
+	changes, reviews, err := propose(f.source, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 0 || len(reviews) != 1 {
+		t.Fatalf("expected 0 changes and 1 review, got %d and %d", len(changes), len(reviews))
+	}
+	for _, rev := range reviews {
+		if !strings.Contains(rev.Text, "no longer compatible") {
+			t.Fatalf("expected incompatibility message, got: %s", rev.Text)
+		}
+	}
+	_, noneReviews, err := propose(f.source, "none")
+	if err != nil || len(noneReviews) == 0 {
+		t.Fatalf("expected customized file deselection to trigger review, err=%v reviews=%d", err, len(noneReviews))
+	}
+
+	f.write(f.workflow, sampleWorkflow)
+	if err := os.Remove(f.template); err != nil {
+		t.Fatal(err)
+	}
+	changes, reviews, err = propose(f.source, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if val, ok := changes[f.workflow]; !ok || val != nil {
+		t.Fatalf("expected workflow deletion, got ok=%v val=%v", ok, val)
+	}
+	baselinePath := ".github/siphon/baselines/sample.json"
+	if val, ok := changes[baselinePath]; !ok || val != nil {
+		t.Fatalf("expected baseline deletion, got ok=%v val=%v", ok, val)
+	}
+	if len(reviews) != 0 {
+		t.Fatalf("expected no reviews on clean removal, got %d", len(reviews))
+	}
+}
+
+func TestPreexistingCompanionAndUntrustedSelection(t *testing.T) {
+	f := newFixture(t)
+	f.write(filepath.Join(f.source, "claude-replies.yml"), sampleWorkflow)
+	f.write(filepath.Join(f.source, "scripts/review-replies.sh"), "#!/usr/bin/env bash\nprintf 'safe\\n'\n")
+	companion := ".github/scripts/review-replies.sh"
+
+	f.sync(map[string]string{"ACTIONS_LIST": "sample, claude-replies"})
+	info, err := os.Stat(companion)
+	if err != nil || info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("expected executable companion script, err=%v mode=%v", err, info)
+	}
+
+	if err := os.Remove(filepath.Join(f.source, "scripts/review-replies.sh")); err != nil {
+		t.Fatal(err)
+	}
+	changes, _, err := propose(f.source, "sample claude-replies")
+	if err != nil || changes[companion] != nil {
+		t.Fatalf("expected companion deletion, err=%v val=%v", err, changes[companion])
+	}
+
+	f.write(filepath.Join(f.source, "claude-replies.yml"), strings.ReplaceAll(sampleWorkflow, "echo example", "bash "+companion))
+	changes, reviews, err := propose(f.source, "sample claude-replies")
+	if err != nil || len(changes) != 0 || len(reviews) != 1 {
+		t.Fatalf("expected review for missing referenced companion, err=%v changes=%d reviews=%d", err, len(changes), len(reviews))
+	}
+	for _, rev := range reviews {
+		if !strings.Contains(rev.Text, "still references") {
+			t.Fatalf("unexpected review text: %s", rev.Text)
+		}
+	}
+
+	if _, _, err := propose(f.source, "sample, ../other"); err == nil || !strings.Contains(err.Error(), "Invalid actions selection") {
+		t.Fatalf("expected invalid selection error, got: %v", err)
+	}
+	if err := f.syncWith(defaultRunner(), map[string]string{"GITHUB_REF": "refs/heads/topic"}); err == nil || !strings.Contains(err.Error(), "default branch") {
+		t.Fatalf("expected default branch guard error, got: %v", err)
+	}
+
+	f.write(".github/workflows/legacy.yml", strings.ReplaceAll(sampleWorkflow, "Example", "Local"))
+	f.write(filepath.Join(f.source, "legacy.yml"), sampleWorkflow)
+	_, reviews, err = propose(f.source, "all")
+	if err != nil || reviews[".github/siphon/review/legacy.json"] == nil {
+		t.Fatalf("expected pre-existing customized workflow to require review, err=%v", err)
+	}
+}
+
+func TestConfigFileLoadingAndValidation(t *testing.T) {
+	f := newFixture(t)
+	got, err := loadConfig("siphon-config.yml")
+	if err != nil || got != "sample" {
+		t.Fatalf("expected 'sample', got %q err=%v", got, err)
+	}
+	f.write(f.config, "actions: all\n")
+	if got, err = loadConfig("siphon-config.yml"); err != nil || got != "all" {
+		t.Fatalf("expected 'all', got %q err=%v", got, err)
+	}
+	f.write(f.config, "other: []\n")
+	if _, err = loadConfig("siphon-config.yml"); err == nil || !strings.Contains(err.Error(), "must be a YAML mapping with an 'actions' key") {
+		t.Fatalf("expected missing actions key error, got: %v", err)
+	}
+	if err := os.Remove(f.config); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = loadConfig("siphon-config.yml"); err == nil || !strings.Contains(err.Error(), "Copy config/siphon-config.yml") {
+		t.Fatalf("expected missing config error, got: %v", err)
+	}
+}
+
+func TestProtectedBranchFallsBackToReview(t *testing.T) {
+	f := newFixture(t)
+	r := defaultRunner()
+	realGit := r.gitFn
+	r.gitFn = func(args ...string) (string, string, int, error) {
+		if len(args) == 3 && args[0] == "push" && args[1] == "origin" && args[2] == "HEAD:refs/heads/trunk" {
+			return "", "remote: GH013", 1, nil
+		}
+		return realGit(args...)
+	}
+	prOpened := false
+	r.ghFn = func(args ...string) (string, string, int, error) {
+		if len(args) >= 2 && args[0] == "pr" && args[1] == "list" {
+			return `[]`, "", 0, nil
+		}
+		if len(args) >= 2 && args[0] == "pr" && args[1] == "create" {
+			prOpened = true
+			return "", "", 0, nil
+		}
+		return "", "unexpected gh call", 1, nil
+	}
+	if err := f.syncWith(r, nil); err != nil {
+		t.Fatalf("expected protected branch fallback to succeed, got: %v", err)
+	}
+	if !prOpened {
+		t.Fatal("expected review PR to be opened on protected branch rejection")
+	}
+}
+
+func TestRealPoolTemplatesAndConfigTemplate(t *testing.T) {
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(repoRoot); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	cfg, err := loadConfig("config/siphon-config.yml")
+	if err != nil || cfg != "claude claude-pr claude-replies" {
+		t.Fatalf("unexpected config/siphon-config.yml value: %q err=%v", cfg, err)
+	}
+
+	tmp := t.TempDir()
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatal(err)
+	}
+	changes, reviews, err := propose(filepath.Join(repoRoot, "templates"), "all")
+	if err != nil || len(reviews) != 0 {
+		t.Fatalf("unexpected error or reviews on real templates: err=%v reviews=%d", err, len(reviews))
+	}
+	var workflows, scripts, baselines int
+	for p := range changes {
+		switch {
+		case strings.HasPrefix(p, ".github/workflows/"):
+			workflows++
+		case strings.HasPrefix(p, ".github/scripts/"):
+			scripts++
+		case strings.HasPrefix(p, ".github/siphon/baselines/"):
+			baselines++
+		}
+	}
+	if workflows != 10 || scripts != 1 || baselines != 10 {
+		t.Fatalf("expected 10 workflows, 1 script, 10 baselines; got %d, %d, %d", workflows, scripts, baselines)
+	}
+}

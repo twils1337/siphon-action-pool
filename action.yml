@@ -24,9 +24,4 @@ runs:
         ACTIONS_LIST: ${{ inputs.actions }}
         GH_TOKEN: ${{ inputs.token }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      run: |
-        venv=$(mktemp -d)
-        trap 'rm -rf -- "$venv"' EXIT
-        python3 -m venv "$venv"
-        "$venv/bin/python" -m pip install --disable-pip-version-check -r "$ACTION_PATH/scripts/requirements.txt"
-        "$venv/bin/python" "$ACTION_PATH/scripts/sync-actions.py"
+      run: WORKDIR="$PWD" go -C "$ACTION_PATH" run ./cmd/siphon-sync
