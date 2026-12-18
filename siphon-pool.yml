@@ -3,9 +3,6 @@ name: Siphon Pool
 on:
   workflow_dispatch:
 
-env:
-  SIPHON_ACTIONS: "claude, claude-pr, claude-replies"
-
 concurrency:
   group: siphon-pool-sync
   cancel-in-progress: false
@@ -26,5 +23,4 @@ jobs:
 
       - uses: twils1337/siphon-action-pool@main
         with:
-          actions: ${{ env.SIPHON_ACTIONS }}
           token: ${{ secrets.ACTION_POOL_TOKEN }}

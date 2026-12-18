@@ -2,9 +2,13 @@ name: Sync actions from siphon-action-pool
 description: Syncs selected workflow templates, preserving local edits and opening a pull request for changes that need review.
 
 inputs:
+  config:
+    description: Path to the Siphon config file in the repository root.
+    required: false
+    default: siphon-config.yml
   actions:
-    description: Comma-, space-, or newline-separated workflow names, "all", or "none".
-    required: true
+    description: Optional override for comma-, space-, or newline-separated workflow names, "all", or "none". When omitted, reads from the config file.
+    required: false
   token:
     description: Workflow-capable token for opening review pull requests; use the same token for checkout.
     required: false
@@ -16,6 +20,7 @@ runs:
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
+        CONFIG_PATH: ${{ inputs.config }}
         ACTIONS_LIST: ${{ inputs.actions }}
         GH_TOKEN: ${{ inputs.token }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

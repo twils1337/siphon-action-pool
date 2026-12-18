@@ -86,6 +86,27 @@ def load_baselines():
     return baselines
 
 
+def load_config(path):
+    file = read_file(path)
+    if file is None:
+        raise ValueError(
+            f"Config file '{path}' not found. Copy config/siphon-config.yml from siphon-action-pool "
+            f"to '{path}' in your repository root."
+        )
+    try:
+        data = YAML(typ="safe").load(file["text"])
+    except YAMLError as exc:
+        raise ValueError(f"Invalid YAML in {path}: {exc}") from None
+    if not isinstance(data, dict) or "actions" not in data:
+        raise ValueError(f"Config file '{path}' must be a YAML mapping with an 'actions' key.")
+    actions = data["actions"]
+    if isinstance(actions, str):
+        return actions
+    if isinstance(actions, list) and all(isinstance(item, str) for item in actions):
+        return " ".join(actions)
+    raise ValueError(f"'actions' in '{path}' must be a list of action names or a string ('all', 'none', or names).")
+
+
 def selection(raw, available, tracked):
     names = {re.sub(r"\.ya?ml$", "", word) for word in re.split(r"[\s,]+", raw.strip()) if word}
     if names == {"all"}:
@@ -370,7 +391,10 @@ def main():
     remote = git("ls-remote", "--exit-code", "origin", f"refs/heads/{branch}").stdout.split()
     if not remote or remote[0] != git("rev-parse", "HEAD").stdout.strip():
         raise ValueError("Checkout does not match origin's default branch; rerun with a fresh checkout")
-    changes, reviews = propose(Path(os.environ["ACTION_PATH"]) / "templates", os.environ["ACTIONS_LIST"])
+    requested = os.getenv("ACTIONS_LIST", "").strip()
+    if not requested:
+        requested = load_config(os.getenv("CONFIG_PATH") or "siphon-config.yml")
+    changes, reviews = propose(Path(os.environ["ACTION_PATH"]) / "templates", requested)
     if changes:
         commit(changes, "Sync workflows from Siphon Action Pool")
         push = git("push", "origin", f"HEAD:refs/heads/{branch}", check=False)

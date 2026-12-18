@@ -4,9 +4,10 @@ Manually sync selected GitHub Actions workflow templates from `twils1337/siphon-
 
 ## How to use
 
-1. Copy [`siphon-pool.yml`](./siphon-pool.yml) to `.github/workflows/siphon-pool.yml` on your default branch and set `env.SIPHON_ACTIONS` to your chosen templates. If you used the old one-shot seed, replace it with this version.
-2. Set `ACTION_POOL_TOKEN` to a credential that can write contents and workflow files and open pull requests. A classic PAT needs `repo` (or `public_repo` for public repositories) and `workflow`; a GitHub App token needs **Contents**, **Workflows**, and **Pull requests** write access. The default `GITHUB_TOKEN` cannot write workflow files.
-3. Choose **Actions → Siphon Pool → Run workflow** on the default branch. The workflow stays installed; there is no schedule. Using `@main` trusts new pool code and template changes on the next run.
+1. Copy [`config/siphon-config.yml`](./config/siphon-config.yml) to `siphon-config.yml` in your repository root and list the templates you want to sync (or set `actions: all` / `actions: none`). The action requires this config file in your repository root to work properly unless you pass `actions` directly.
+2. Copy [`siphon-pool.yml`](./siphon-pool.yml) to `.github/workflows/siphon-pool.yml` on your default branch. If you used the old one-shot seed, replace it with this version.
+3. Set `ACTION_POOL_TOKEN` to a credential that can write contents and workflow files and open pull requests. A classic PAT needs `repo` (or `public_repo` for public repositories) and `workflow`; a GitHub App token needs **Contents**, **Workflows**, and **Pull requests** write access. The default `GITHUB_TOKEN` cannot write workflow files.
+4. Choose **Actions → Siphon Pool → Run workflow** on the default branch. The workflow stays installed; there is no schedule. Using `@main` trusts new pool code and template changes on the next run.
 
 Siphon records the upstream version of each managed workflow and companion script under `.github/siphon/baselines/`. It pushes clean updates to the default branch, or opens a PR if branch rules require it. It retains local edits where it can combine them safely, including compatible changed input defaults. If you deselect a template or it disappears upstream, Siphon removes its tracked copies only if they are unmodified. It does not touch custom copies at different paths or edit your README.
 
@@ -33,5 +34,6 @@ Pass `all` to sync every template in the pool. `build-status-channel` needs sett
 
 | Input | Description |
 | --- | --- |
-| `actions` | *(required)* Comma-, space-, or newline-separated action names (`.yml` suffix optional), `all`, or `none` to deselect all templates. |
+| `config` | Path to the Siphon config file in the repository root. Defaults to `siphon-config.yml` (template: [`config/siphon-config.yml`](./config/siphon-config.yml)). |
+| `actions` | Optional override: comma-, space-, or newline-separated action names (`.yml` suffix optional), `all`, or `none` to deselect all templates. When omitted, reads `actions` from `config`. |
 | `token` | Credential for opening review PRs. Use the same workflow-capable token for checkout; without this input, the action can push clean changes but cannot open a PR. |

@@ -51,12 +51,14 @@ class SyncTests(unittest.TestCase):
         self.dispatcher = self.workflow.with_name("siphon-pool.yml")
         self.dispatcher.parent.mkdir(parents=True)
         self.dispatcher.write_text("consumer dispatcher")
+        self.config = Path("siphon-config.yml")
+        self.config.write_text("actions:\n  - sample\n")
         self.save()
         self.git("push", "origin", "HEAD:refs/heads/trunk")
         self.template = self.source / "sample.yml"
         self.template.write_text(WORKFLOW)
         self.env = {
-            "ACTION_PATH": str(self.pool), "ACTIONS_LIST": "sample",
+            "ACTION_PATH": str(self.pool), "ACTIONS_LIST": "", "CONFIG_PATH": "siphon-config.yml",
             "DEFAULT_BRANCH": "trunk", "GITHUB_REF": "refs/heads/trunk",
             "GH_TOKEN": "fixture", "GITHUB_REPOSITORY": "fixture/consumer",
         }
@@ -168,6 +170,17 @@ class SyncTests(unittest.TestCase):
         legacy.write_text(WORKFLOW.replace("Example", "Local"))
         (self.source / "legacy.yml").write_text(WORKFLOW)
         self.assertIn(Path(".github/siphon/review/legacy.json"), self.proposals("all")[1])
+
+    def test_config_file_loading_and_validation(self):
+        self.assertEqual(SYNC["load_config"]("siphon-config.yml"), "sample")
+        self.config.write_text("actions: all\n")
+        self.assertEqual(SYNC["load_config"]("siphon-config.yml"), "all")
+        self.config.write_text("other: []\n")
+        with self.assertRaisesRegex(ValueError, "must be a YAML mapping with an 'actions' key"):
+            SYNC["load_config"]("siphon-config.yml")
+        self.config.unlink()
+        with self.assertRaisesRegex(ValueError, "Copy config/siphon-config.yml"):
+            SYNC["load_config"]("siphon-config.yml")
 
     def test_protected_branch_falls_back_to_review(self):
         git = SYNC["git"]
