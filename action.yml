@@ -24,4 +24,4 @@ runs:
         trap 'rm -rf -- "$venv"' EXIT
         python3 -m venv "$venv"
         "$venv/bin/python" -m pip install --disable-pip-version-check -r "$ACTION_PATH/scripts/requirements.txt"
-        PATH="$venv/bin:$PATH" bash "$ACTION_PATH/scripts/pull-actions.sh"
+        "$venv/bin/python" "$ACTION_PATH/scripts/sync-actions.py"
