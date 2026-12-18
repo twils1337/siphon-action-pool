@@ -1,17 +1,27 @@
-name: Pull actions from siphon-action-pool
-description: Downloads selected standalone GitHub Actions workflow templates from twils1337/siphon-action-pool, commits them as github-actions[bot], and deletes the seed workflow.
+name: Sync actions from siphon-action-pool
+description: Syncs selected workflow templates, preserving local edits and opening a pull request for changes that need review.
 
 inputs:
   actions:
-    description: Comma-, space-, or newline-separated workflow names to pull (e.g. "claude, claude-pr") or "all".
+    description: Comma-, space-, or newline-separated workflow names, "all", or "none".
     required: true
+  token:
+    description: Workflow-capable token for opening review pull requests; use the same token for checkout.
+    required: false
 
 runs:
   using: composite
   steps:
-    - name: Pull workflows from siphon-action-pool
+    - name: Sync workflows from siphon-action-pool
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
         ACTIONS_LIST: ${{ inputs.actions }}
-      run: bash "$ACTION_PATH/scripts/pull-actions.sh"
+        GH_TOKEN: ${{ inputs.token }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        venv=$(mktemp -d)
+        trap 'rm -rf -- "$venv"' EXIT
+        python3 -m venv "$venv"
+        "$venv/bin/python" -m pip install --disable-pip-version-check -r "$ACTION_PATH/scripts/requirements.txt"
+        PATH="$venv/bin:$PATH" bash "$ACTION_PATH/scripts/pull-actions.sh"

@@ -1,45 +1,16 @@
 # Siphon Action Pool (Sap)
 
-A way to seed a repo with actions from `twils1337/siphon-action-pool@main` that pulls **only** the workflows/actions you request into a repository, commits them as `github-actions[bot]`, and deletes the seed workflow automatically.
+Manually sync selected GitHub Actions workflow templates from `twils1337/siphon-action-pool@main` into your repository while preserving local customizations.
 
 ## How to use
 
-1. Copy [`siphon-pool.yml`](./siphon-pool.yml) into your repository at `.github/workflows/siphon-pool.yml`:
+1. Copy [`siphon-pool.yml`](./siphon-pool.yml) to `.github/workflows/siphon-pool.yml` on your default branch and set `env.SIPHON_ACTIONS` to your chosen templates. If you used the old one-shot seed, replace it with this version.
+2. Set `ACTION_POOL_TOKEN` to a credential that can write contents and workflow files and open pull requests. A classic PAT needs `repo` (or `public_repo` for public repositories) and `workflow`; a GitHub App token needs **Contents**, **Workflows**, and **Pull requests** write access. The default `GITHUB_TOKEN` cannot write workflow files.
+3. Choose **Actions → Siphon Pool → Run workflow** on the default branch. The workflow stays installed; there is no schedule. Using `@main` trusts new pool code and template changes on the next run.
 
-```yaml
-name: Siphon Pool
+Siphon records the upstream version of each managed workflow and companion script under `.github/siphon/baselines/`. It pushes clean updates to the default branch, or opens a PR if branch rules require it. It retains local edits where it can combine them safely, including compatible changed input defaults. If you deselect a template or it disappears upstream, Siphon removes its tracked copies only if they are unmodified. It does not touch custom copies at different paths or edit your README.
 
-on:
-  workflow_dispatch:
-    inputs:
-      actions:
-        description: Comma- or space-separated actions to pull from twils1337/siphon-action-pool (or "all")
-        type: string
-        required: true
-        default: "claude, claude-pr, claude-replies"
-
-permissions:
-  contents: write
-
-jobs:
-  siphon:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          # Required: GitHub blocks the default GITHUB_TOKEN from creating or
-          # deleting files under .github/workflows/. Use a PAT or GitHub App
-          # token with the `workflow` (and `contents: write`) scope.
-          token: ${{ secrets.ACTION_POOL_TOKEN }}
-
-      - uses: twils1337/siphon-action-pool@main
-        with:
-          actions: ${{ inputs.actions }}
-```
-
-2. Run **Actions → Siphon Pool → Run workflow** and pass the list of actions you want (for example: `claude, claude-pr, windows-powershell-test`).
-3. The action downloads each requested workflow into `.github/workflows/` (plus any companion scripts such as `.github/scripts/review-replies.sh` for `claude-replies`), deletes `.github/workflows/siphon-pool.yml`, and commits + pushes the result as `github-actions[bot]`.
-4. Run `git pull` locally and customize the workflows as needed.
+**Reviewing changes:** A regular PR contains a JSON report for each group that needs review, including pre-existing customized files with no baseline. Each report under `.github/siphon/review/` contains the local and previous versions, a best-effort candidate, and `next_baseline` (the exact upstream state). Resolve the workflow and companion files in the PR, save `next_baseline` as the corresponding `.github/siphon/baselines/<name>.json` (or remove that baseline if it is `null`), and remove the review report before merging. If you merge a report without resolving it, Siphon will still report it as pending.
 
 ## Available actions
 
@@ -56,10 +27,11 @@ jobs:
 | `semver-label` | Auto-label PRs (`semver:major\|minor\|patch\|none`) via `scripts/release/label.mjs`. |
 | `windows-powershell-test` | Run Windows PowerShell test suite (`.\tests\run-tests.ps1`), installing Tailscale via winget. |
 
-Pass `all` to pull every template in the pool. `build-status-channel` needs setting up before it works (one copy per channel, and `electron-release` switched to `workflow_call`; see its header).
+Pass `all` to sync every template in the pool. `build-status-channel` needs setting up before it works (one copy per channel, and `electron-release` switched to `workflow_call`; see its header).
 
 ## Action inputs
 
 | Input | Description |
 | --- | --- |
-| `actions` | *(required)* Comma-, space-, or newline-separated action names (`.yml` suffix optional), or `all`. Existing workflows with matching names are overwritten, and the seed workflow deletes itself after committing. |
+| `actions` | *(required)* Comma-, space-, or newline-separated action names (`.yml` suffix optional), `all`, or `none` to deselect all templates. |
+| `token` | Credential for opening review PRs. Use the same workflow-capable token for checkout; without this input, the action can push clean changes but cannot open a PR. |
