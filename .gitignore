@@ -1,0 +1,2 @@
+# Built by `go build`; the action runs from source with `go run`.
+/siphon-sync
