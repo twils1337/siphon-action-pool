@@ -1,0 +1,87 @@
+# Releases the pool: tags main as the next vX.Y.Z, publishes a GitHub release
+# with notes generated from the merged pull requests, and moves the major tag
+# (vX) to it.
+#
+# Consumers pin siphon-pool.yml to a release (twils1337/siphon-action-pool@vX.Y.Z)
+# and Dependabot opens a pull request to move them to each new one; see the
+# README's "Versions and updates".
+#
+# Run it by hand (Actions → Release → Run workflow, on main) with the part of
+# the version to bump. The first release is v1.0.0 whatever the bump.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version part to bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: go test ./...
+
+      - name: Work out the version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          if tag=$(git tag --points-at HEAD --list 'v[0-9]*.[0-9]*.[0-9]*' | head -1) && [ -n "$tag" ]; then
+            echo "::error::This commit is already released as $tag."
+            exit 1
+          fi
+          latest=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
+          if [ -z "$latest" ]; then
+            next=v1.0.0
+          else
+            IFS=. read -r major minor patch <<<"${latest#v}"
+            case "$BUMP" in
+              major) next="v$((major + 1)).0.0" ;;
+              minor) next="v${major}.$((minor + 1)).0" ;;
+              *) next="v${major}.${minor}.$((patch + 1))" ;;
+            esac
+          fi
+          echo "Releasing $next (previous: ${latest:-none})"
+          echo "tag=$next" >> "$GITHUB_OUTPUT"
+          echo "major=${next%%.*}" >> "$GITHUB_OUTPUT"
+
+      - name: Tag and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          MAJOR: ${{ steps.version.outputs.major }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "Siphon Action Pool $TAG"
+          git push origin "refs/tags/$TAG"
+          gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes --latest
+          # The major tag follows the newest release in its series, for anyone
+          # who pins @vX instead of an exact version.
+          git tag -fa "$MAJOR" -m "Siphon Action Pool $TAG" "$TAG^{}"
+          git push --force origin "refs/tags/$MAJOR"
+          gh release view "$TAG" --json url -q .url

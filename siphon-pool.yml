@@ -21,6 +21,8 @@ jobs:
           token: ${{ secrets.ACTION_POOL_TOKEN }}
           ref: ${{ github.event.repository.default_branch }}
 
-      - uses: twils1337/siphon-action-pool@main
+      # Pinned to a pool release. Dependabot moves this to each new release in a
+      # pull request (see config/dependabot.yml), so updates arrive when you merge it.
+      - uses: twils1337/siphon-action-pool@v1.0.0
         with:
           token: ${{ secrets.ACTION_POOL_TOKEN }}

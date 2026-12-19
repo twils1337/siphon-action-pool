@@ -1,0 +1,21 @@
+# Dependabot configuration for Siphon Action Pool updates.
+# Copy this file to .github/dependabot.yml in your repository (or merge its
+# entry into the one you have).
+#
+# It opens a pull request whenever the pool publishes a new release, moving the
+# `uses: twils1337/siphon-action-pool@vX.Y.Z` line in siphon-pool.yml forward.
+# Merge it, then run Siphon Pool to sync that release's templates.
+#
+# Only the pool is updated: Dependabot changing actions inside synced workflows
+# would count as local edits and get in the way of later syncs. The pool's own
+# releases update those.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: twils1337/siphon-action-pool
+    commit-message:
+      prefix: ci
