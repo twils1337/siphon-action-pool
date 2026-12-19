@@ -294,6 +294,35 @@ func loadBaselines() (map[string]map[string]fileSnapshot, error) {
 	return baselines, nil
 }
 
+// loadRetired lists templates recorded under .github/siphon/retired/: ones that
+// disappeared upstream and whose copies were removed. Their names stay valid in
+// the config, so a known removal doesn't make the selection invalid.
+func loadRetired() (map[string]bool, error) {
+	retired := map[string]bool{}
+	dir := filepath.Join(stateDir, "retired")
+	if _, err := safePath(filepath.Join(dir, ".check")); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return retired, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		name := strings.TrimSuffix(entry.Name(), ".json")
+		if !namePattern.MatchString(name) || reserved[name] {
+			return nil, fmt.Errorf("Invalid retirement record name: %s", name)
+		}
+		retired[name] = true
+	}
+	return retired, nil
+}
+
 func loadConfig(path string) (string, error) {
 	file, err := readFile(path)
 	if err != nil {
@@ -725,6 +754,88 @@ func yamlDocument(text string) (*yaml.Node, error) {
 	return &doc, nil
 }
 
+// validateJobGraph checks that every `needs` names a job in the workflow and that
+// the jobs don't need each other in a cycle. Each side of a merge can be valid on
+// its own while the merge is not: a job removed locally can still be needed by a
+// job added upstream.
+func validateJobGraph(doc *yaml.Node) error {
+	_, jobs := mapGet(unwrapDoc(doc), "jobs")
+	ids := mapKeys(jobs)
+	exists := map[string]bool{}
+	for _, id := range ids {
+		exists[id] = true
+	}
+	deps := map[string][]string{}
+	for _, id := range ids {
+		_, job := mapGet(jobs, id)
+		_, needsNode := mapGet(job, "needs")
+		if needsNode == nil {
+			continue
+		}
+		var needs []string
+		switch v := decodeNode(needsNode).(type) {
+		case string:
+			needs = []string{v}
+		case []any:
+			for _, item := range v {
+				s, ok := item.(string)
+				if !ok {
+					return conflictError{fmt.Sprintf("Job %s has a needs entry that is not a job name", id)}
+				}
+				needs = append(needs, s)
+			}
+		default:
+			return conflictError{fmt.Sprintf("Job %s has needs that is not a job name or list", id)}
+		}
+		for _, dep := range needs {
+			if !exists[dep] {
+				return conflictError{fmt.Sprintf("Job %s needs job %s, which is not in the workflow", id, dep)}
+			}
+		}
+		deps[id] = needs
+	}
+
+	const (
+		unvisited = iota
+		visiting
+		done
+	)
+	state := map[string]int{}
+	var visit func(id string) error
+	visit = func(id string) error {
+		switch state[id] {
+		case visiting:
+			return conflictError{fmt.Sprintf("Jobs need each other in a cycle through %s", id)}
+		case done:
+			return nil
+		}
+		state[id] = visiting
+		for _, dep := range deps[id] {
+			if err := visit(dep); err != nil {
+				return err
+			}
+		}
+		state[id] = done
+		return nil
+	}
+	for _, id := range ids {
+		if err := visit(id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateWorkflow checks that a workflow parses with `on` and `jobs` and that
+// its job graph is consistent.
+func validateWorkflow(text string) error {
+	doc, err := yamlDocument(text)
+	if err != nil {
+		return err
+	}
+	return validateJobGraph(doc)
+}
+
 func encodeYAML(doc *yaml.Node) (string, error) {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
@@ -831,11 +942,22 @@ func propose(templatesDir, requested string) (map[string]*fileSnapshot, map[stri
 			available[stem] = true
 		}
 	}
+	retired, err := loadRetired()
+	if err != nil {
+		return nil, nil, err
+	}
 	tracked := map[string]bool{}
 	for k := range baselines {
 		tracked[k] = true
 	}
-	selected, err := selection(requested, available, tracked)
+	known := map[string]bool{}
+	for k := range tracked {
+		known[k] = true
+	}
+	for k := range retired {
+		known[k] = true
+	}
+	selected, err := selection(requested, available, known)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -846,6 +968,13 @@ func propose(templatesDir, requested string) (map[string]*fileSnapshot, map[stri
 	}
 	for k := range baselines {
 		allNamesMap[k] = true
+	}
+	for k := range retired {
+		allNamesMap[k] = true
+	}
+	retirementMarker, err := jsonFile(map[string]int{"version": 1})
+	if err != nil {
+		return nil, nil, err
 	}
 	allNames := make([]string, 0, len(allNamesMap))
 	for k := range allNamesMap {
@@ -864,6 +993,19 @@ func propose(templatesDir, requested string) (map[string]*fileSnapshot, map[stri
 		}
 		statePath := filepath.ToSlash(filepath.Join(stateDir, "baselines", name+".json"))
 		reviewPath := filepath.ToSlash(filepath.Join(stateDir, "review", name+".json"))
+		retiredPath := filepath.ToSlash(filepath.Join(stateDir, "retired", name+".json"))
+		// A template still selected after it disappeared upstream is retired.
+		wantRetired := selected[name] && !available[name]
+
+		if !tracked[name] && !(selected[name] && available[name]) {
+			// Nothing installed: only the retirement record may need updating.
+			if retired[name] && !wantRetired {
+				changes[retiredPath] = nil
+			} else if wantRetired {
+				fmt.Printf("%s: retired upstream; you can remove it from the config\n", name)
+			}
+			continue
+		}
 
 		desired := map[string]fileSnapshot{}
 		if selected[name] && available[name] {
@@ -883,8 +1025,6 @@ func propose(templatesDir, requested string) (map[string]*fileSnapshot, map[stri
 					}
 				}
 			}
-		} else if !tracked[name] {
-			continue
 		}
 
 		// Deselection must not touch a companion that was never owned.
@@ -933,7 +1073,7 @@ func propose(templatesDir, requested string) (map[string]*fileSnapshot, map[stri
 			val, mergeErr := mergeFile(p, before, current, upstream)
 			if mergeErr == nil && val != nil && !snapshotsEqual(val, current) {
 				if strings.HasPrefix(p, ".github/workflows/") {
-					if _, err := yamlDocument(val.Text); err != nil {
+					if err := validateWorkflow(val.Text); err != nil {
 						mergeErr = err
 					}
 				} else if val.Executable {
@@ -1042,6 +1182,13 @@ func propose(templatesDir, requested string) (map[string]*fileSnapshot, map[stri
 		if existingReview != nil {
 			changes[reviewPath] = nil
 		}
+		// Record the retirement only once its copies are gone; drop the record
+		// when the template is back upstream or no longer selected.
+		if wantRetired && !retired[name] {
+			changes[retiredPath] = retirementMarker
+		} else if !wantRetired && retired[name] {
+			changes[retiredPath] = nil
+		}
 	}
 	return changes, reviews, nil
 }
@@ -1069,11 +1216,26 @@ func (r *runner) commit(files map[string]*fileSnapshot, message string) error {
 	return err
 }
 
-func (r *runner) reviewPR(branch string, changes, reviews map[string]*fileSnapshot) error {
+const reviewPrefix = "siphon/review-"
+
+// reviewHead names the review branch after the proposal itself, so rerunning
+// with the same proposal finds the same branch and pull request.
+func reviewHead(proposal map[string]*fileSnapshot) (string, error) {
+	fingerprint, err := renderJSON(proposal)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(fingerprint))
+	return reviewPrefix + hex.EncodeToString(sum[:])[:24], nil
+}
+
+// reviewPR opens (or finds) the review pull request for a proposal and returns
+// its branch and URL.
+func (r *runner) reviewPR(branch string, changes, reviews map[string]*fileSnapshot) (string, string, error) {
 	token := os.Getenv("GH_TOKEN")
 	repo := os.Getenv("GITHUB_REPOSITORY")
 	if token == "" || repo == "" {
-		return errors.New("Review requires the action's token input and GITHUB_REPOSITORY")
+		return "", "", errors.New("Review requires the action's token input and GITHUB_REPOSITORY")
 	}
 	combined := map[string]*fileSnapshot{}
 	for k, v := range changes {
@@ -1082,60 +1244,67 @@ func (r *runner) reviewPR(branch string, changes, reviews map[string]*fileSnapsh
 	for k, v := range reviews {
 		combined[k] = v
 	}
-	fingerprint, err := renderJSON(combined)
+	head, err := reviewHead(combined)
 	if err != nil {
-		return err
+		return "", "", err
 	}
-	sum := sha256.Sum256([]byte(fingerprint))
-	head := "siphon/review-" + hex.EncodeToString(sum[:])[:24]
 
 	out, errOut, code, err := r.ghFn("pr", "list", "--repo", repo, "--head", head, "--base", branch, "--json", "url")
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	if code != 0 {
-		return errors.New(strings.TrimSpace(errOut))
+		return "", "", errors.New(strings.TrimSpace(errOut))
 	}
 	var prs []struct {
 		URL string `json:"url"`
 	}
 	if err := json.Unmarshal([]byte(out), &prs); err != nil {
-		return err
+		return "", "", err
 	}
 	if len(prs) > 0 {
 		fmt.Printf("Sync review: %s\n", prs[0].URL)
-		return nil
+		return head, prs[0].URL, nil
 	}
 
 	ref := "refs/heads/" + head
 	if len(reviews) > 0 {
 		if err := r.commit(reviews, "Record Siphon sync changes that need review"); err != nil {
-			return err
+			return "", "", err
 		}
 	}
 	_, _, lsCode, err := r.gitFn("ls-remote", "--exit-code", "origin", ref)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	switch lsCode {
 	case 2:
 		if _, err := r.gitMust("push", "origin", "HEAD:"+ref); err != nil {
-			return err
+			return "", "", err
 		}
 	case 0:
-		// Recover from a push that succeeded before PR creation failed, without rewriting the branch.
+		// Recover from a push that succeeded before PR creation failed, without
+		// rewriting the branch. Compare only the proposed paths: the default
+		// branch may have moved on since, which changes the rest of the tree but
+		// not the proposal.
 		if _, err := r.gitMust("fetch", "--no-tags", "origin", ref); err != nil {
-			return err
+			return "", "", err
 		}
-		_, _, diffCode, err := r.gitFn("diff", "--quiet", "HEAD", "FETCH_HEAD")
+		paths := make([]string, 0, len(combined))
+		for p := range combined {
+			paths = append(paths, p)
+		}
+		sort.Strings(paths)
+		diffArgs := append([]string{"diff", "--quiet", "HEAD", "FETCH_HEAD", "--"}, paths...)
+		_, _, diffCode, err := r.gitFn(diffArgs...)
 		if err != nil {
-			return err
+			return "", "", err
 		}
 		if diffCode != 0 {
-			return fmt.Errorf("Cannot reuse %s: it contains different changes", head)
+			return "", "", fmt.Errorf("Cannot reuse %s: it contains different changes", head)
 		}
 	default:
-		return fmt.Errorf("Could not check %s on origin", head)
+		return "", "", fmt.Errorf("Could not check %s on origin", head)
 	}
 
 	body := "Siphon could not apply all changes automatically. Review the diff and any JSON reports under " +
@@ -1144,15 +1313,69 @@ func (r *runner) reviewPR(branch string, changes, reviews map[string]*fileSnapsh
 		"`.github/siphon/baselines/<name>.json` (delete that baseline if `next_baseline` is `null`) " +
 		"and remove the report before merging."
 
-	_, errOut, code, err = r.ghFn(
+	out, errOut, code, err = r.ghFn(
 		"pr", "create", "--repo", repo, "--head", head, "--base", branch,
 		"--title", "Review Siphon workflow sync", "--body", body,
+	)
+	if err != nil {
+		return "", "", err
+	}
+	if code != 0 {
+		return "", "", errors.New(strings.TrimSpace(errOut))
+	}
+	url := strings.TrimSpace(out)
+	fmt.Printf("Sync review: %s\n", url)
+	return head, url, nil
+}
+
+// supersede closes open review pull requests that no longer match what Siphon
+// would propose (keep is the current proposal's branch, or "" if there is
+// none), so a stale one can't be merged. Their branches are kept, so edits
+// made on them are not lost.
+func (r *runner) supersede(branch, keep, keepURL string) error {
+	repo := os.Getenv("GITHUB_REPOSITORY")
+	if os.Getenv("GH_TOKEN") == "" || repo == "" {
+		// Without a token Siphon can't have opened review pull requests.
+		return nil
+	}
+	out, errOut, code, err := r.ghFn(
+		"pr", "list", "--repo", repo, "--base", branch, "--state", "open",
+		"--json", "number,headRefName,url", "--limit", "100",
 	)
 	if err != nil {
 		return err
 	}
 	if code != 0 {
-		return errors.New(strings.TrimSpace(errOut))
+		return fmt.Errorf("Could not list review pull requests: %s", strings.TrimSpace(errOut))
+	}
+	var prs []struct {
+		Number      int    `json:"number"`
+		HeadRefName string `json:"headRefName"`
+		URL         string `json:"url"`
+	}
+	if err := json.Unmarshal([]byte(out), &prs); err != nil {
+		return err
+	}
+	for _, pr := range prs {
+		if !strings.HasPrefix(pr.HeadRefName, reviewPrefix) || pr.HeadRefName == keep {
+			continue
+		}
+		reason := "Siphon no longer has changes to propose here (for example, the template was deselected or " +
+			"the default branch already has these changes)."
+		if keepURL != "" {
+			reason = "Siphon's proposed changes have changed since this pull request was opened. They are now in " +
+				keepURL + "."
+		}
+		comment := "Superseded: " + reason + " Closing so this proposal can't be merged. Its branch `" +
+			pr.HeadRefName + "` is kept, so any edits made here are not lost."
+		_, errOut, code, err := r.ghFn("pr", "close", fmt.Sprint(pr.Number), "--repo", repo, "--comment", comment)
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return fmt.Errorf("Could not close superseded review %s: %s", pr.URL, strings.TrimSpace(errOut))
+		}
+		fmt.Printf("Closed superseded review: %s\n", pr.URL)
 	}
 	return nil
 }
@@ -1207,6 +1430,9 @@ func (r *runner) run() error {
 	if err != nil {
 		return err
 	}
+	// The review pull request for the current proposal, if any; every other open
+	// one is superseded at the end of the run.
+	var keep, keepURL string
 	if len(changes) > 0 {
 		if err := r.commit(changes, "Sync workflows from Siphon Action Pool"); err != nil {
 			return err
@@ -1219,17 +1445,22 @@ func (r *runner) run() error {
 			if !protectedRe.MatchString(pushErr) {
 				return fmt.Errorf("Could not push sync changes:\n%s", pushErr)
 			}
-			return r.reviewPR(branch, changes, reviews)
+			if keep, keepURL, err = r.reviewPR(branch, changes, reviews); err != nil {
+				return err
+			}
+			return r.supersede(branch, keep, keepURL)
 		}
 		fmt.Printf("Synced %d managed paths to %s.\n", len(changes), branch)
 	}
 	if len(reviews) > 0 {
-		return r.reviewPR(branch, map[string]*fileSnapshot{}, reviews)
+		if keep, keepURL, err = r.reviewPR(branch, map[string]*fileSnapshot{}, reviews); err != nil {
+			return err
+		}
 	}
-	if len(changes) == 0 {
+	if len(changes) == 0 && len(reviews) == 0 {
 		fmt.Println("No new sync changes.")
 	}
-	return nil
+	return r.supersede(branch, keep, keepURL)
 }
 
 func main() {

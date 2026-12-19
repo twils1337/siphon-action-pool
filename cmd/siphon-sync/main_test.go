@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -140,9 +142,82 @@ func (f *fixture) syncWith(r *runner, overrides map[string]string) error {
 
 func (f *fixture) sync(overrides map[string]string) {
 	f.t.Helper()
-	if err := f.syncWith(defaultRunner(), overrides); err != nil {
+	if err := f.syncWith(newFakeGH().runner(), overrides); err != nil {
 		f.t.Fatalf("sync failed: %v", err)
 	}
+}
+
+type fakePR struct {
+	Number      int    `json:"number"`
+	HeadRefName string `json:"headRefName"`
+	URL         string `json:"url"`
+}
+
+// fakeGH stands in for the gh CLI: it keeps a list of open pull requests.
+type fakeGH struct {
+	open        []fakePR
+	created     [][]string
+	closed      []int
+	comments    []string
+	failCreates int
+	next        int
+}
+
+func newFakeGH() *fakeGH { return &fakeGH{next: 1} }
+
+func (g *fakeGH) runner() *runner {
+	r := defaultRunner()
+	r.ghFn = g.call
+	return r
+}
+
+func argAfter(args []string, flag string) string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == flag {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+func (g *fakeGH) call(args ...string) (string, string, int, error) {
+	if len(args) < 2 || args[0] != "pr" {
+		return "", "unexpected gh call", 1, nil
+	}
+	switch args[1] {
+	case "list":
+		head := argAfter(args, "--head")
+		out := []fakePR{}
+		for _, pr := range g.open {
+			if head == "" || pr.HeadRefName == head {
+				out = append(out, pr)
+			}
+		}
+		data, _ := json.Marshal(out)
+		return string(data), "", 0, nil
+	case "create":
+		g.created = append(g.created, append([]string(nil), args...))
+		if g.failCreates > 0 {
+			g.failCreates--
+			return "", "create failed", 1, nil
+		}
+		pr := fakePR{Number: g.next, HeadRefName: argAfter(args, "--head"), URL: fmt.Sprintf("https://example.test/pull/%d", g.next)}
+		g.next++
+		g.open = append(g.open, pr)
+		return pr.URL + "\n", "", 0, nil
+	case "close":
+		n, _ := strconv.Atoi(args[2])
+		g.closed = append(g.closed, n)
+		g.comments = append(g.comments, argAfter(args, "--comment"))
+		for i, pr := range g.open {
+			if pr.Number == n {
+				g.open = append(g.open[:i], g.open[i+1:]...)
+				break
+			}
+		}
+		return "", "", 0, nil
+	}
+	return "", "unexpected gh call", 1, nil
 }
 
 func TestInstallNoopAndMergePreserveCustomDefaults(t *testing.T) {
@@ -200,21 +275,8 @@ func TestConflictReviewReusedWithoutPushingOrAdvancingBaseline(t *testing.T) {
 
 	f.write(f.template, strings.ReplaceAll(sampleWorkflow, "echo example", "echo upstream"))
 
-	var createCalls [][]string
-	r := defaultRunner()
-	r.ghFn = func(args ...string) (string, string, int, error) {
-		if len(args) >= 2 && args[0] == "pr" && args[1] == "list" {
-			if len(createCalls) > 0 {
-				return `[{"url":"existing review"}]`, "", 0, nil
-			}
-			return `[]`, "", 0, nil
-		}
-		if len(args) >= 2 && args[0] == "pr" && args[1] == "create" {
-			createCalls = append(createCalls, append([]string(nil), args...))
-			return "", "", 0, nil
-		}
-		return "", "unexpected gh call", 1, nil
-	}
+	gh := newFakeGH()
+	r := gh.runner()
 
 	if err := f.syncWith(r, nil); err != nil {
 		t.Fatalf("first conflict sync failed: %v", err)
@@ -224,6 +286,10 @@ func TestConflictReviewReusedWithoutPushingOrAdvancingBaseline(t *testing.T) {
 		t.Fatalf("second conflict sync failed: %v", err)
 	}
 
+	createCalls := gh.created
+	if len(gh.closed) != 0 {
+		t.Fatalf("the current review must not be superseded, closed %v", gh.closed)
+	}
 	if len(createCalls) != 1 {
 		t.Fatalf("expected 1 PR creation, got %d", len(createCalls))
 	}
@@ -371,21 +437,12 @@ func TestProtectedBranchFallsBackToReview(t *testing.T) {
 		}
 		return realGit(args...)
 	}
-	prOpened := false
-	r.ghFn = func(args ...string) (string, string, int, error) {
-		if len(args) >= 2 && args[0] == "pr" && args[1] == "list" {
-			return `[]`, "", 0, nil
-		}
-		if len(args) >= 2 && args[0] == "pr" && args[1] == "create" {
-			prOpened = true
-			return "", "", 0, nil
-		}
-		return "", "unexpected gh call", 1, nil
-	}
+	gh := newFakeGH()
+	r.ghFn = gh.call
 	if err := f.syncWith(r, nil); err != nil {
 		t.Fatalf("expected protected branch fallback to succeed, got: %v", err)
 	}
-	if !prOpened {
+	if len(gh.open) != 1 {
 		t.Fatal("expected review PR to be opened on protected branch rejection")
 	}
 }
@@ -430,5 +487,220 @@ func TestRealPoolTemplatesAndConfigTemplate(t *testing.T) {
 	}
 	if workflows != 10 || scripts != 1 || baselines != 10 {
 		t.Fatalf("expected 10 workflows, 1 script, 10 baselines; got %d, %d, %d", workflows, scripts, baselines)
+	}
+}
+
+const twoJobWorkflow = `name: Example
+on: push
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo check
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo lint
+`
+
+func TestMergeThatBreaksJobGraphGoesToReview(t *testing.T) {
+	f := newFixture(t)
+	f.write(f.template, twoJobWorkflow)
+	f.sync(nil)
+
+	// Locally the lint job is removed; upstream adds a job that needs it.
+	local := strings.Replace(twoJobWorkflow, "  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo lint\n", "", 1)
+	f.write(f.workflow, local)
+	f.save()
+	f.git("push", "origin", "HEAD:refs/heads/trunk")
+	f.write(f.template, twoJobWorkflow+"  report:\n    needs: [check, lint]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo report\n")
+
+	changes, reviews, err := propose(f.source, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 0 || len(reviews) != 1 {
+		t.Fatalf("expected the merge to go to review, got changes=%d reviews=%d", len(changes), len(reviews))
+	}
+	for _, rev := range reviews {
+		if !strings.Contains(rev.Text, "needs job lint") {
+			t.Fatalf("expected a missing-job message, got: %s", rev.Text)
+		}
+	}
+	if got := f.read(f.workflow); got != local {
+		t.Fatalf("workflow must not change before review:\n%s", got)
+	}
+}
+
+func TestValidateWorkflowJobGraph(t *testing.T) {
+	for name, tc := range map[string]struct {
+		jobs string
+		want string
+	}{
+		"valid":   {"  a:\n    runs-on: x\n  b:\n    needs: a\n    runs-on: x\n", ""},
+		"missing": {"  a:\n    needs: [b]\n    runs-on: x\n", "needs job b"},
+		"cycle":   {"  a:\n    needs: b\n    runs-on: x\n  b:\n    needs: [a]\n    runs-on: x\n", "cycle"},
+		"self":    {"  a:\n    needs: a\n    runs-on: x\n", "cycle"},
+	} {
+		err := validateWorkflow("on: push\njobs:\n" + tc.jobs)
+		if tc.want == "" && err != nil {
+			t.Errorf("%s: unexpected error %v", name, err)
+		}
+		if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: expected error containing %q, got %v", name, tc.want, err)
+		}
+	}
+}
+
+func TestRetiredTemplateDoesNotBlockLaterSyncs(t *testing.T) {
+	f := newFixture(t)
+	other := filepath.Join(f.source, "other.yml")
+	f.write(other, sampleWorkflow)
+	f.write(f.config, "actions: [sample, other]\n")
+	f.save()
+	f.git("push", "origin", "HEAD:refs/heads/trunk")
+	f.sync(nil)
+
+	// sample is retired upstream: its unmodified copy is removed and recorded.
+	if err := os.Remove(f.template); err != nil {
+		t.Fatal(err)
+	}
+	f.sync(nil)
+	marker := ".github/siphon/retired/sample.json"
+	if _, err := os.Stat(f.workflow); !os.IsNotExist(err) {
+		t.Fatalf("expected retired workflow removed, err=%v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("expected retirement record: %v", err)
+	}
+
+	// The config still names it; other templates keep syncing.
+	f.write(other, strings.ReplaceAll(sampleWorkflow, "echo example", "echo newer"))
+	f.sync(nil)
+	if got := f.read(".github/workflows/other.yml"); !strings.Contains(got, "echo newer") {
+		t.Fatalf("expected other template to update after a retirement:\n%s", got)
+	}
+	changes, reviews, err := propose(f.source, "sample other")
+	if err != nil || len(changes) != 0 || len(reviews) != 0 {
+		t.Fatalf("expected a clean no-op, got changes=%d reviews=%d err=%v", len(changes), len(reviews), err)
+	}
+
+	// Back upstream: installed again and the record dropped.
+	f.write(f.template, sampleWorkflow)
+	f.sync(nil)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("expected retirement record removed, err=%v", err)
+	}
+	if got := f.read(f.workflow); got != sampleWorkflow {
+		t.Fatalf("expected template reinstalled:\n%s", got)
+	}
+
+	// Retired again, then dropped from the config: the record goes too, and the
+	// name is unknown again.
+	if err := os.Remove(f.template); err != nil {
+		t.Fatal(err)
+	}
+	f.sync(nil)
+	f.write(f.config, "actions: [other]\n")
+	f.save()
+	f.git("push", "origin", "HEAD:refs/heads/trunk")
+	f.sync(nil)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("expected retirement record removed after deselection, err=%v", err)
+	}
+	if _, _, err := propose(f.source, "sample"); err == nil {
+		t.Fatal("expected an unknown name once the retirement record is gone")
+	}
+}
+
+func TestReviewRetriedAfterDefaultBranchMoves(t *testing.T) {
+	f := newFixture(t)
+	f.sync(nil)
+	f.write(f.workflow, strings.ReplaceAll(sampleWorkflow, "echo example", "echo local"))
+	f.save()
+	f.git("push", "origin", "HEAD:refs/heads/trunk")
+	f.write(f.template, strings.ReplaceAll(sampleWorkflow, "echo example", "echo upstream"))
+
+	// The review branch is pushed, then creating the PR fails.
+	gh := newFakeGH()
+	gh.failCreates = 1
+	if err := f.syncWith(gh.runner(), nil); err == nil {
+		t.Fatal("expected the failed PR creation to fail the run")
+	}
+
+	// An unrelated commit lands on the default branch before the retry.
+	f.git("fetch", "origin", "trunk")
+	f.git("reset", "--hard", "FETCH_HEAD")
+	f.write("NOTES.md", "unrelated\n")
+	f.save()
+	f.git("push", "origin", "HEAD:refs/heads/trunk")
+
+	if err := f.syncWith(gh.runner(), nil); err != nil {
+		t.Fatalf("expected the retry to reuse the review branch, got: %v", err)
+	}
+	if len(gh.open) != 1 || len(gh.created) != 2 {
+		t.Fatalf("expected one open review after 2 create attempts, got open=%d created=%d", len(gh.open), len(gh.created))
+	}
+}
+
+func TestStaleReviewSupersededWhenNoLongerProposed(t *testing.T) {
+	f := newFixture(t)
+	r := newFakeGH()
+	run := r.runner()
+	realGit := run.gitFn
+	run.gitFn = func(args ...string) (string, string, int, error) {
+		if len(args) == 3 && args[0] == "push" && args[2] == "HEAD:refs/heads/trunk" {
+			return "", "remote: GH013", 1, nil
+		}
+		return realGit(args...)
+	}
+	resync := func() {
+		t.Helper()
+		f.git("fetch", "origin", "trunk")
+		f.git("reset", "--hard", "FETCH_HEAD")
+		if err := f.syncWith(run, nil); err != nil {
+			t.Fatalf("sync failed: %v", err)
+		}
+	}
+
+	// Protected branch: the install goes to a review PR.
+	resync()
+	if len(r.open) != 1 {
+		t.Fatalf("expected an install review, got %d open", len(r.open))
+	}
+	first := r.open[0]
+
+	// Rerunning with the same proposal keeps it.
+	resync()
+	if len(r.open) != 1 || r.open[0].Number != first.Number || len(r.closed) != 0 {
+		t.Fatalf("expected the same review kept, open=%v closed=%v", r.open, r.closed)
+	}
+
+	// The template changes: a new review replaces the old one.
+	f.write(f.template, strings.ReplaceAll(sampleWorkflow, "echo example", "echo v2"))
+	resync()
+	if len(r.open) != 1 || r.open[0].Number == first.Number || len(r.closed) != 1 || r.closed[0] != first.Number {
+		t.Fatalf("expected the first review superseded, open=%v closed=%v", r.open, r.closed)
+	}
+	if !strings.Contains(r.comments[0], r.open[0].URL) || !strings.Contains(r.comments[0], "is kept") {
+		t.Fatalf("unexpected superseded comment: %s", r.comments[0])
+	}
+
+	// Deselected before merging: nothing to propose, so the review is closed.
+	f.git("fetch", "origin", "trunk")
+	f.git("reset", "--hard", "FETCH_HEAD")
+	f.write(f.config, "actions: none\n")
+	f.save()
+	f.git("push", "origin", "HEAD:refs/heads/trunk")
+	resync()
+	if len(r.open) != 0 || len(r.closed) != 2 {
+		t.Fatalf("expected every review closed after deselection, open=%v closed=%v", r.open, r.closed)
+	}
+	if !strings.Contains(r.comments[1], "no longer has changes") {
+		t.Fatalf("unexpected superseded comment: %s", r.comments[1])
+	}
+	// Review branches stay on origin.
+	if refs := f.git("ls-remote", "origin", "refs/heads/siphon/review-*"); len(strings.Split(refs, "\n")) != 2 {
+		t.Fatalf("expected both review branches kept, got:\n%s", refs)
 	}
 }

@@ -10,7 +10,7 @@ inputs:
     description: Optional override for comma-, space-, or newline-separated workflow names, "all", or "none". When omitted, reads from the config file.
     required: false
   token:
-    description: Workflow-capable token for opening review pull requests; use the same token for checkout.
+    description: Workflow-capable token for opening review pull requests and closing superseded ones; use the same token for checkout.
     required: false
 
 runs:
