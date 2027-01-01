@@ -229,6 +229,9 @@ func TestInstallNoopAndMergePreserveCustomDefaults(t *testing.T) {
 	if head != remote {
 		t.Fatalf("expected HEAD %s to match remote %s", head, remote)
 	}
+	if message := f.git("log", "-1", "--format=%B"); !strings.Contains(message, "[skip ci]") {
+		t.Fatalf("expected the pushed sync to start no workflows, got message %q", message)
+	}
 	if got := f.read(f.workflow); got != sampleWorkflow {
 		t.Fatalf("unexpected workflow content:\n%s", got)
 	}
@@ -508,6 +511,9 @@ func TestProtectedBranchFallsBackToReview(t *testing.T) {
 	}
 	if len(gh.open) != 1 {
 		t.Fatal("expected review PR to be opened on protected branch rejection")
+	}
+	if message := f.git("log", "-1", "--format=%B"); message != syncMessage {
+		t.Fatalf("expected the review PR's checks to run, got message %q", message)
 	}
 }
 
