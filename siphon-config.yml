@@ -1,0 +1,4 @@
+# The pool's own templates that this repository uses, synced by Siphon.
+actions:
+  - claude-pr
+  - claude-replies

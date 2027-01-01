@@ -1,0 +1,48 @@
+# Claude bot replies to pull request review comments (and resolves their
+# threads) when a Claude Code session asks it to over GitHub's API, so the
+# replies come from claude[bot] rather than the session owner's account.
+#
+# A session with write access sends (gh api -X POST repos/OWNER/REPO/dispatches):
+#   {"event_type": "claude-review-replies",
+#    "client_payload": {"pr": 11, "replies": [
+#      {"comment_id": 123, "body": "…markdown…", "resolve": true}]}}
+#
+# Uses the same CLAUDE_CODE_OAUTH_TOKEN secret and Claude GitHub App as
+# claude.yml. Claude only runs .github/scripts/review-replies.sh, which posts
+# exactly the replies in the request. Only runs from the default branch.
+name: Claude replies to review comments
+
+on:
+  repository_dispatch:
+    types: [claude-review-replies]
+
+jobs:
+  reply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+      # The request goes into a file, never into a shell command line.
+      - name: Save the request
+        env:
+          PAYLOAD: ${{ toJSON(github.event.client_payload) }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/replies"
+          printf '%s' "$PAYLOAD" > "$RUNNER_TEMP/replies/payload.json"
+          jq -e '(.pr | type) == "number" and (.replies | type) == "array"' "$RUNNER_TEMP/replies/payload.json" > /dev/null
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Claude Code sessions send the request through the Claude GitHub App.
+          allowed_bots: "claude"
+          prompt: |
+            Run exactly this command once and report its output. Don't run anything else and don't change any files:
+            bash .github/scripts/review-replies.sh ${{ runner.temp }}/replies/payload.json
+          claude_args: |
+            --model haiku
+            --allowedTools "Bash(bash .github/scripts/review-replies.sh:*)"
