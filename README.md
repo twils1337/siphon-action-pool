@@ -25,7 +25,9 @@ The release only decides which pool you sync from. Whether a template has change
 
 The Dependabot config only updates the pool itself. If Dependabot also bumped actions inside synced workflows, those bumps would count as local edits and get in the way of later syncs; the pool's releases update them instead. To follow every release in a major version without PRs, you can pin `@v1` instead, but then updates arrive unannounced on the next run, as they did with `@main`.
 
-**Releasing the pool:** run **Actions → Release → Run workflow** on `main` with the part of the version to bump (`patch`, `minor`, or `major`). It runs the tests, tags `main` as the next `vX.Y.Z` (the first release is `v1.0.0`), publishes a GitHub release with notes generated from the merged PRs, and moves the `vX` tag to it.
+**Releasing the pool:** merging a pull request into `main` releases it ([`action-semver`](./.github/workflows/action-semver.yml), which only this repository uses). The bump follows the PR's `semver:` label, and the version gets a `v` in front. `docs/`, `ci/` and `test/` branches release nothing, so swap the label if one of them changes a template.
+
+To release by hand, run **Actions → Release → Run workflow** on `main` with the part of the version to bump (`patch`, `minor`, or `major`). It runs the tests, tags `main` as the next `vX.Y.Z` (the first release is `v1.0.0`), publishes a GitHub release with notes generated from the merged PRs, and moves the `vX` tag to it.
 
 ## Available actions
 

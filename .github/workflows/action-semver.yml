@@ -1,0 +1,80 @@
+# Releases this repository when a pull request is merged into main. Versions
+# follow the same rules as semver-label (branch prefix, title, semver: label),
+# but with a `v` in front, so other repositories can use
+# twils1337/siphon-action-pool@v1.2.3, or @v1 for the newest 1.x release.
+#
+# It runs the tests, tags the merge commit vX.Y.Z (the first is v1.0.0),
+# publishes a GitHub release with generated notes and moves vX to it. Bump "none"
+# (such as docs/ and ci/ branches) releases nothing. To release by hand, use the
+# Release workflow.
+#
+# This belongs to this repository only. It is not one of the pool's templates.
+name: Action semver
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Tag and release
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    # Shared with the Release workflow: one release at a time, in order.
+    concurrency:
+      group: release
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Work out the version
+        id: version
+        run: node .github/scripts/action-semver.mjs
+
+      - uses: actions/setup-go@v6
+        if: steps.version.outputs.tag != ''
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        if: steps.version.outputs.tag != ''
+        run: |
+          go test ./...
+          node --test test/*.test.mjs
+
+      - name: Tag and publish the release
+        if: steps.version.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -z "$(git tag --list "$TAG")" ]; then
+            git tag -a "$TAG" -m "Siphon Action Pool $TAG"
+            git push origin "refs/tags/$TAG"
+          fi
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            flags=()
+            [ -z "$PREVIOUS" ] || flags+=(--notes-start-tag "$PREVIOUS")
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${flags[@]}"
+          fi
+          # vX follows the newest release in its series, for anyone who pins @vX
+          # instead of an exact version.
+          major=${TAG%%.*}
+          newest=$(git tag --list "$major.*.*" --sort=-v:refname | sed -n 1p)
+          git tag -fa "$major" -m "Siphon Action Pool $newest" "$newest^{}"
+          git push --force origin "refs/tags/$major"
+          gh release view "$TAG" --json url -q .url
