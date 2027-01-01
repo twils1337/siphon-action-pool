@@ -9,14 +9,13 @@ on:
   push:
     branches: [main]
     paths:
-      - apps/desktop/electron-builder.yml
-      - apps/desktop/package.json
-      - apps/desktop/build/**
-      - apps/desktop/src/main/**
+      - app/package.json
+      - app/build/**
+      - app/src/backend/**
       - pnpm-lock.yaml
       - scripts/release/**
-      - .github/workflows/release.yml
-      - .github/workflows/package-check.yml
+      - .github/workflows/electron-release.yml
+      - .github/workflows/electron-package-check.yml
   issue_comment:
     types: [created]
   workflow_dispatch:
@@ -62,7 +61,7 @@ jobs:
         run: |
           sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          pattern='^(apps/desktop/electron-builder\.yml|apps/desktop/package\.json|apps/desktop/build/|apps/desktop/src/main/|pnpm-lock\.yaml|scripts/release/|\.github/workflows/(release|package-check)\.yml)'
+          pattern='^(app/package\.json|app/build/|app/src/backend/|pnpm-lock\.yaml|scripts/release/|\.github/workflows/(electron-release|electron-package-check)\.yml)'
           files=$(for page in 1 2 3 4 5 6 7 8 9 10; do
             gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100&page=$page" --jq '.[].filename'
           done)
@@ -112,10 +111,51 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
 
+      # Before the install, which can download Electron too. A run started by a
+      # comment builds a pull request's code but shares main's caches, which
+      # electron-release reads, so it only reads them and never saves.
+      - name: Cache Electron and the installer tools
+        if: github.event_name != 'issue_comment'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: electron-${{ runner.os }}-
+
+      - name: Cache Electron and the installer tools (read only)
+        if: github.event_name == 'issue_comment'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: electron-${{ runner.os }}-
+
       - run: pnpm install --frozen-lockfile
 
       - name: Build the native addon and the app
         run: pnpm build
+
+      - name: Cache the Git to bundle
+        if: github.event_name != 'issue_comment'
+        uses: actions/cache@v6
+        with:
+          path: app/vendor
+          key: bundled-git-${{ runner.os }}-${{ hashFiles('scripts/release/fetch-git.mjs') }}
+
+      - name: Cache the Git to bundle (read only)
+        if: github.event_name == 'issue_comment'
+        uses: actions/cache/restore@v6
+        with:
+          path: app/vendor
+          key: bundled-git-${{ runner.os }}-${{ hashFiles('scripts/release/fetch-git.mjs') }}
 
       - name: Fetch the Git to bundle
         run: node scripts/release/fetch-git.mjs
@@ -123,7 +163,7 @@ jobs:
       - name: Build the installers
         shell: bash
         # Light compression: these installers are only for checking, so build them fast.
-        run: pnpm --filter @megalodon/desktop exec electron-builder ${{ matrix.target }} --publish never -c.compression=store "-c.extraMetadata.version=0.0.0-pr.${{ needs.gate.outputs.pr }}"
+        run: pnpm --filter @megalodon/desktop exec electron-builder --config build/electron-builder.yml ${{ matrix.target }} --publish never -c.compression=store "-c.extraMetadata.version=0.0.0-pr.${{ needs.gate.outputs.pr }}"
 
       # Install the way a user would (silently), check the app starts, reads a
       # repository and runs git (installed, then bundled with git hidden from
@@ -133,7 +173,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $setup = Get-ChildItem apps/desktop/release/*-setup-x64.exe | Select-Object -First 1
+          $setup = Get-ChildItem app/release/*-setup-x64.exe | Select-Object -First 1
           $exe = "$env:LOCALAPPDATA\Programs\Megalodon\megalodon.exe"
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
           function Install { $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru; if ($p.ExitCode) { throw "setup exited $($p.ExitCode)" } }
@@ -176,10 +216,10 @@ jobs:
         with:
           name: installers-${{ strategy.job-index }}-${{ matrix.os }}
           path: |
-            apps/desktop/release/*.exe
-            apps/desktop/release/*.AppImage
-            apps/desktop/release/*.deb
-            apps/desktop/release/latest*.yml
+            app/release/*.exe
+            app/release/*.AppImage
+            app/release/*.deb
+            app/release/latest*.yml
           retention-days: 7
 
   # Puts the result on the PR's commit when the run came from a comment.

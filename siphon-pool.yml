@@ -24,7 +24,7 @@ jobs:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           # Use a token that can write workflow files and open pull requests.
           token: ${{ secrets.ACTION_POOL_TOKEN }}

@@ -182,10 +182,28 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
 
+      # Before the install, which can download Electron too.
+      - name: Cache Electron and the installer tools
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: electron-${{ runner.os }}-
+
       - run: pnpm install --frozen-lockfile
 
       - name: Build the native addon and the app
         run: pnpm build
+
+      - name: Cache the Git to bundle
+        uses: actions/cache@v6
+        with:
+          path: app/vendor
+          key: bundled-git-${{ runner.os }}-${{ hashFiles('scripts/release/fetch-git.mjs') }}
 
       - name: Fetch the Git to bundle
         run: node scripts/release/fetch-git.mjs
@@ -193,7 +211,7 @@ jobs:
       - name: Build the installers
         env:
           VERSION: ${{ needs.plan.outputs.version }}
-        run: pnpm --filter @megalodon/desktop exec electron-builder ${{ matrix.target }} --publish never "-c.extraMetadata.version=$VERSION"
+        run: pnpm --filter @megalodon/desktop exec electron-builder --config build/electron-builder.yml ${{ matrix.target }} --publish never "-c.extraMetadata.version=$VERSION"
         shell: bash
 
       - name: Upload to the release
@@ -203,7 +221,7 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          cd apps/desktop/release
+          cd app/release
           files=(*.exe *.exe.blockmap *.AppImage *.deb latest*.yml beta*.yml)
           [ ${#files[@]} -gt 0 ] || { echo "no installers were built"; exit 1; }
           printf 'Uploading %s\n' "${files[@]}"

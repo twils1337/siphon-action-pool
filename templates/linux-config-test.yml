@@ -12,7 +12,7 @@ jobs:
       matrix:
         python: ["3.9", "3.12"]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
@@ -37,7 +37,7 @@ jobs:
           apt-get install -y --no-install-recommends python3 sudo curl ca-certificates git
           useradd -m -s /bin/bash dev
           echo 'dev ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/dev
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Copy repo for the dev user
         run: cp -r "$GITHUB_WORKSPACE" /home/dev/linux-config && chown -R dev:dev /home/dev/linux-config
 
