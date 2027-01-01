@@ -1,0 +1,163 @@
+# Releases an Android app (Gradle) when a pull request is merged into main:
+# works out the version, tests and builds every app module, signs the APKs, tags
+# the merge commit (X.Y.Z, no `v`) and publishes a GitHub release with them.
+#
+# The version is the latest X.Y.Z tag, bumped by what was merged:
+#
+#   feat/, feature/                  minor
+#   major/, breaking/                major
+#   docs/, ci/, test/, tests/        no release, nor for siphon/ and
+#                                    dependabot/github_actions/
+#   fix/, chore/ and anything else   patch
+#
+# `feat!/…` as the branch, `feat!: …` as the title or a `BREAKING CHANGE:` line
+# in the description makes it major. A semver:major, semver:minor, semver:patch
+# or semver:none label wins over all of that; the semver-label template shows it
+# on each pull request. The rules are in .github/scripts/semver.mjs.
+#
+# Run it by hand (Actions → Release → Run workflow, on main) to release what is
+# there with a chosen bump. On a commit that is already released, it builds that
+# release again instead of making a new one.
+#
+# Setup:
+#
+# 1. Add these repository secrets (Settings → Secrets and variables → Actions).
+#    Without them a release stops before it builds, and publishes nothing.
+#
+#      KEYSTORE_BASE64     the keystore file, in base64
+#      KEYSTORE_PASSWORD   its password
+#      KEY_ALIAS           the key's name in it
+#      KEY_PASSWORD        the key's password; leave out if it is the same
+#
+#    Devices only accept updates signed with the same key, so keep a copy of it.
+#
+# 2. Let each app module take its version from the properties passed here:
+#
+#      versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 1
+#      versionName = providers.gradleProperty("versionName").orNull ?: "dev"
+#
+#    1.2.3 gets the version code 1002003, so it rises with every release. A
+#    release stops if an APK comes out with another version.
+#
+# 3. If the app is already installed somewhere with a higher version code, or
+#    should not start at 0.1.0, set INITIAL_VERSION below.
+#
+# Gradle needs no signing setup and never sees the key: the APKs are signed
+# afterwards. If build.gradle sets a signingConfig, set it only when its keystore
+# is there. To add files to the release, put them in $RUNNER_TEMP/release in a
+# step before "Publish the release".
+#
+# The settings are under `env:` below. Siphon keeps your changes to them.
+name: Release
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version part to bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+env:
+  JAVA_VERSION: '21'
+  # Name modules (:app:assembleRelease) to release only some of them.
+  GRADLE_TASKS: testDebugUnitTest lintRelease assembleRelease
+  # The first release's version, whatever the bump. Later ones follow the tags.
+  INITIAL_VERSION: 0.1.0
+
+# One release at a time, in order, so two merges can't pick the same version.
+# Without `queue: max`, a third merge would cancel the one that waits, and its
+# release would be lost.
+concurrency:
+  group: release
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build, sign and publish
+    if: >-
+      github.event.pull_request.merged == true ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Work out the version
+        id: version
+        env:
+          RELEASE_BUMP: ${{ inputs.bump }}
+        run: node .github/scripts/semver.mjs version
+
+      - name: Check for the signing key
+        if: steps.version.outputs.release == 'true'
+        env:
+          HAS_KEY: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.KEYSTORE_PASSWORD != '' && secrets.KEY_ALIAS != '' }}
+        run: |
+          if [ "$HAS_KEY" != true ]; then
+            echo "::error::Add the KEYSTORE_BASE64, KEYSTORE_PASSWORD and KEY_ALIAS secrets to release. Nothing was published."
+            exit 1
+          fi
+
+      # No Gradle cache: pull request checks can write to it, and nothing from
+      # them should end up in a signed app.
+      - uses: actions/setup-java@v6
+        if: steps.version.outputs.release == 'true'
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Test and build
+        if: steps.version.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          CODE: ${{ steps.version.outputs.code }}
+        run: bash ./gradlew $GRADLE_TASKS "-PversionName=$VERSION" "-PversionCode=$CODE"
+
+      - name: Sign the APKs
+        if: steps.version.outputs.release == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          VERSION: ${{ steps.version.outputs.version }}
+          CODE: ${{ steps.version.outputs.code }}
+        run: bash .github/scripts/android-sign.sh "$VERSION" "$CODE" "$RUNNER_TEMP/release"
+
+      - name: Publish the release
+        if: steps.version.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+        run: |
+          if [ -z "$(git tag --list "$VERSION")" ]; then
+            git tag "$VERSION"
+            git -c credential.helper='!gh auth git-credential' push origin "refs/tags/$VERSION"
+          fi
+          if gh release view "$VERSION" > /dev/null 2>&1; then
+            gh release upload "$VERSION" "$RUNNER_TEMP"/release/* --clobber
+            gh release edit "$VERSION" --draft=false
+          else
+            flags=()
+            [ -z "$PREVIOUS" ] || flags+=(--notes-start-tag "$PREVIOUS")
+            gh release create "$VERSION" "$RUNNER_TEMP"/release/* --verify-tag --title "$VERSION" \
+              --generate-notes "${flags[@]}"
+          fi
+          gh release view "$VERSION" --json url -q .url

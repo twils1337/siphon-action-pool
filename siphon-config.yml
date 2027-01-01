@@ -2,3 +2,4 @@
 actions:
   - claude-pr
   - claude-replies
+  - semver-label

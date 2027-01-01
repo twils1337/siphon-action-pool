@@ -1,12 +1,16 @@
 # Labels each pull request into main or beta with the release it would make
 # (semver:major, semver:minor, semver:patch or semver:none), worked out from
-# the branch prefix and title like the release does (see RELEASING.md).
-# A semver label you add yourself wins and is left alone.
+# the branch prefix, title and description like the release does.
+# A semver label you add yourself wins and replaces this one.
+#
+# The rules are in .github/scripts/semver.mjs, which is synced with this file
+# and which android-release uses too. A repository with its own
+# scripts/release/label.mjs (electron-release's rules) keeps using that.
 name: Semver label
 
 on:
   pull_request:
-    types: [opened, reopened, edited]
+    types: [opened, reopened, edited, labeled]
     branches: [main, beta]
 
 permissions:
@@ -16,11 +20,19 @@ permissions:
 
 jobs:
   label:
+    if: github.event.action != 'labeled' || startsWith(github.event.label.name, 'semver:')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: scripts/release
-      - run: node scripts/release/label.mjs
+          sparse-checkout: |
+            .github/scripts
+            scripts/release
+      - run: |
+          if [ -f scripts/release/label.mjs ]; then
+            node scripts/release/label.mjs
+          else
+            node .github/scripts/semver.mjs label
+          fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

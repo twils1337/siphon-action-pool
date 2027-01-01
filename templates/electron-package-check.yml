@@ -26,8 +26,14 @@ permissions:
   statuses: write
   pull-requests: read
 
+# A new merge or "test" comment replaces the run before it. Any other comment
+# gets a group of its own, or it would cancel a running check.
 concurrency:
-  group: package-${{ github.event.issue.number || github.ref }}
+  group: >-
+    package-${{ github.event_name != 'issue_comment' && github.ref ||
+    (github.event.issue.pull_request && github.event.comment.body == 'test' &&
+    contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+    github.event.issue.number) || github.run_id }}
   cancel-in-progress: true
 
 jobs:

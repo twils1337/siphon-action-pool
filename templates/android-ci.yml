@@ -1,0 +1,123 @@
+# Unit tests, lint and a release build for an Android app (Gradle).
+#
+# Runs after every merge to main, and on a pull request only when a maintainer
+# comments exactly "test" on it (saves Actions minutes). On a comment, the run
+# checks out the PR's head commit and reports its result on that commit as the
+# "CI" status, so it shows on the PR. Changes that only touch docs (Markdown
+# files and docs/, except under a src/ folder) are skipped.
+#
+# It needs the Gradle wrapper (gradlew) in the repository root, and covers every
+# module. It never gets the signing key, so the release build has to work
+# without one: if build.gradle sets a signingConfig, set it only when its
+# keystore is there.
+#
+# The settings are under `env:` below. Siphon keeps your changes to them.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    # The last match wins. Keep in step with the gate job's check.
+    paths: ['**', '!**.md', '!docs/**', '**/src/**']
+  issue_comment:
+    types: [created]
+
+env:
+  JAVA_VERSION: '21'
+  # With product flavors the unit test task has another name, such as
+  # testFreeDebugUnitTest. `test` runs them all.
+  GRADLE_TASKS: testDebugUnitTest lintRelease assembleRelease
+
+permissions:
+  contents: read
+
+# A new merge or "test" comment replaces the run before it. Any other comment
+# gets a group of its own, or it would cancel a running test.
+concurrency:
+  group: >-
+    ci-${{ github.event_name != 'issue_comment' && github.ref ||
+    (github.event.issue.pull_request && github.event.comment.body == 'test' &&
+    contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+    github.event.issue.number) || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  # Decides whether to run and which commit to test.
+  gate:
+    name: Gate
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.issue.pull_request &&
+       github.event.comment.body == 'test' &&
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write # The reaction on the comment.
+      pull-requests: read
+      statuses: write
+    outputs:
+      run: ${{ steps.pr.outputs.run || 'true' }}
+      sha: ${{ steps.pr.outputs.sha || github.sha }}
+    steps:
+      - name: Find the PR's head commit and check for more than docs
+        id: pr
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+          COMMENT: ${{ github.event.comment.id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT/reactions" -f content=rocket > /dev/null
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+            --jq '.[] | .filename, (.previous_filename // empty)')
+          if awk '/(^|\/)src\// || !(/^docs\// || /\.md$/) { code = 1 } END { exit !code }' <<< "$files"; then
+            run=true state=pending text="Running (requested by comment)"
+          else
+            run=false state=success text="Only docs changed, nothing to test"
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state=$state -f context=CI \
+            -f description="$text" -f target_url="$RUN_URL" > /dev/null
+
+  android:
+    name: Android
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: gradle
+
+      - name: Unit tests, lint and release build
+        run: bash ./gradlew $GRADLE_TASKS
+
+  # Puts the result on the PR's commit when the run came from a comment.
+  report:
+    name: Report
+    needs: [gate, android]
+    if: always() && github.event_name == 'issue_comment' && needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.gate.outputs.sha }}
+          OK: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$OK" = true ]; then state=success; text="Passed"; else state=failure; text="Failed"; fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=$state -f context=CI \
+            -f description="$text (requested by comment)" -f target_url="$RUN_URL" > /dev/null
