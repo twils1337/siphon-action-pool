@@ -1,6 +1,15 @@
+# Syncs the templates listed in siphon-config.yml. Runs when a change to that list
+# or to this file (such as a new pinned pool version) is merged into the default
+# branch, or by hand. Siphon never changes either file, so its own pushes don't
+# start it again.
 name: Siphon Pool
 
 on:
+  push:
+    branches: [main, master] # Add your default branch if it has another name.
+    paths:
+      - siphon-config.yml
+      - .github/workflows/siphon-pool.yml
   workflow_dispatch:
 
 concurrency:

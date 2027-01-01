@@ -41,7 +41,9 @@ jobs:
           go-version-file: go.mod
 
       - name: Test
-        run: go test ./...
+        run: |
+          go test ./...
+          node --test test/*.test.mjs
 
       - name: Work out the version
         id: version

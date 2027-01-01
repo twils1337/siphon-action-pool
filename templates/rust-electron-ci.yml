@@ -15,8 +15,14 @@ permissions:
   statuses: write
   issues: write
 
+# A new merge or "test" comment replaces the run before it. Any other comment
+# gets a group of its own, or it would cancel a running test.
 concurrency:
-  group: ci-${{ github.event.issue.number || github.ref }}
+  group: >-
+    ci-${{ github.event_name != 'issue_comment' && github.ref ||
+    (github.event.issue.pull_request && github.event.comment.body == 'test' &&
+    contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+    github.event.issue.number) || github.run_id }}
   cancel-in-progress: true
 
 # Independent checks run as separate jobs so they finish in parallel. Each

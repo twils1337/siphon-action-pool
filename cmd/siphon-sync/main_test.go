@@ -405,6 +405,54 @@ func TestPreexistingCompanionAndUntrustedSelection(t *testing.T) {
 	}
 }
 
+func TestSharedCompanionFollowsEveryTemplateThatUsesIt(t *testing.T) {
+	f := newFixture(t)
+	script := ".github/scripts/semver.mjs"
+	source := filepath.Join(f.source, "scripts/semver.mjs")
+	uses := strings.ReplaceAll(sampleWorkflow, "echo example", "node "+script)
+	f.write(filepath.Join(f.source, "semver-label.yml"), uses)
+	f.write(filepath.Join(f.source, "android-release.yml"), uses)
+	f.write(filepath.Join(f.source, "scripts/android-sign.sh"), "#!/usr/bin/env bash\n")
+	f.write(source, "export const a = 1\n\n\n\nexport const b = 1\n")
+	f.sync(map[string]string{"ACTIONS_LIST": "semver-label"})
+
+	// Adding the second template while the shared script also changes upstream
+	// is a clean update, and keeps a local edit to it.
+	f.write(script, "export const a = 2\n\n\n\nexport const b = 1\n")
+	f.save()
+	f.git("push", "origin", "HEAD:refs/heads/trunk")
+	f.write(source, "export const a = 1\n\n\n\nexport const b = 3\n")
+	_, reviews, err := propose(f.source, "semver-label android-release")
+	if err != nil || len(reviews) != 0 {
+		t.Fatalf("expected a clean update, err=%v reviews=%v", err, reviews)
+	}
+	f.sync(map[string]string{"ACTIONS_LIST": "semver-label android-release"})
+	want := "export const a = 2\n\n\n\nexport const b = 3\n"
+	if got, err := os.ReadFile(script); err != nil || string(got) != want {
+		t.Fatalf("unexpected merged script: %q err=%v", got, err)
+	}
+
+	// Deselecting one keeps the script for the other; deselecting both removes it.
+	f.write(script, "export const a = 1\n\n\n\nexport const b = 3\n")
+	f.save()
+	f.git("push", "origin", "HEAD:refs/heads/trunk")
+	f.sync(map[string]string{"ACTIONS_LIST": "android-release"})
+	if _, err := os.Stat(script); err != nil {
+		t.Fatalf("shared script was removed while still in use: %v", err)
+	}
+	if _, err := os.Stat(".github/workflows/semver-label.yml"); !os.IsNotExist(err) {
+		t.Fatalf("expected the deselected workflow to be removed, err=%v", err)
+	}
+	f.sync(map[string]string{"ACTIONS_LIST": "none"})
+	if _, err := os.Stat(script); !os.IsNotExist(err) {
+		t.Fatalf("expected the unused script to be removed, err=%v", err)
+	}
+
+	if err := validateScript(script, "export const = 1\n"); err == nil {
+		t.Fatal("expected invalid JavaScript to be refused")
+	}
+}
+
 func TestConfigFileLoadingAndValidation(t *testing.T) {
 	f := newFixture(t)
 	got, err := loadConfig("siphon-config.yml")
@@ -485,8 +533,8 @@ func TestRealPoolTemplatesAndConfigTemplate(t *testing.T) {
 			baselines++
 		}
 	}
-	if workflows != 10 || scripts != 1 || baselines != 10 {
-		t.Fatalf("expected 10 workflows, 1 script, 10 baselines; got %d, %d, %d", workflows, scripts, baselines)
+	if workflows != 12 || scripts != 3 || baselines != 12 {
+		t.Fatalf("expected 12 workflows, 3 scripts, 12 baselines; got %d, %d, %d", workflows, scripts, baselines)
 	}
 }
 

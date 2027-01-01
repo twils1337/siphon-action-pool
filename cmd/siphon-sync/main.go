@@ -25,7 +25,12 @@ var (
 	namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 	protectedRe = regexp.MustCompile(`(?i)GH006|GH013|protected branch`)
 	companions  = map[string]map[string]string{
+		"android-release": {
+			"scripts/android-sign.sh": ".github/scripts/android-sign.sh",
+			"scripts/semver.mjs":      ".github/scripts/semver.mjs",
+		},
 		"claude-replies": {"scripts/review-replies.sh": ".github/scripts/review-replies.sh"},
+		"semver-label":   {"scripts/semver.mjs": ".github/scripts/semver.mjs"},
 	}
 	reserved = map[string]bool{
 		"siphon-pool": true,
@@ -836,6 +841,30 @@ func validateWorkflow(text string) error {
 	return validateJobGraph(doc)
 }
 
+// validateScript checks the syntax of a companion script: Node for .mjs, else Bash.
+func validateScript(path, text string) error {
+	if filepath.Ext(path) != ".mjs" {
+		if _, _, code, err := runCmd("bash", text, "-n"); err != nil || code != 0 {
+			return conflictError{"Companion script did not pass Bash syntax validation"}
+		}
+		return nil
+	}
+	// Node only checks a module's syntax from a file.
+	dir, err := os.MkdirTemp("", "siphon-script-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	file := filepath.Join(dir, "script.mjs")
+	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+		return err
+	}
+	if _, _, code, err := runCmd("node", "", "--check", file); err != nil || code != 0 {
+		return conflictError{"Companion script did not pass Node syntax validation"}
+	}
+	return nil
+}
+
 func encodeYAML(doc *yaml.Node) (string, error) {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
@@ -985,6 +1014,20 @@ func propose(templatesDir, requested string) (map[string]*fileSnapshot, map[stri
 	changes := map[string]*fileSnapshot{}
 	reviews := map[string]*fileSnapshot{}
 
+	// Templates can share a companion. Which paths the selected templates still
+	// bring decides whether deselecting another one may remove its copy.
+	wanted := map[string]bool{}
+	for name := range selected {
+		if !available[name] {
+			continue
+		}
+		for src, dst := range pathsFor(name) {
+			if info, err := os.Stat(filepath.Join(templatesDir, src)); err == nil && info.Mode().IsRegular() {
+				wanted[dst] = true
+			}
+		}
+	}
+
 	for _, name := range allNames {
 		paths := pathsFor(name)
 		baseline := baselines[name]
@@ -1027,10 +1070,27 @@ func propose(templatesDir, requested string) (map[string]*fileSnapshot, map[stri
 			}
 		}
 
-		// Deselection must not touch a companion that was never owned.
+		// A companion that another template already installed has that template's
+		// baseline, so it isn't mistaken for a pre-existing customized file.
+		for p := range desired {
+			if _, ok := baseline[p]; ok {
+				continue
+			}
+			for _, other := range allNames {
+				if snap, ok := baselines[other][p]; ok {
+					baseline[p] = snap
+					break
+				}
+			}
+		}
+
+		// Deselection must not touch a companion that was never owned, or that
+		// another selected template still uses.
 		targetSet := map[string]bool{}
 		for p := range baseline {
-			targetSet[p] = true
+			if _, ok := desired[p]; ok || !wanted[p] {
+				targetSet[p] = true
+			}
 		}
 		for p := range desired {
 			targetSet[p] = true
@@ -1077,10 +1137,7 @@ func propose(templatesDir, requested string) (map[string]*fileSnapshot, map[stri
 						mergeErr = err
 					}
 				} else if val.Executable {
-					_, _, code, err := runCmd("bash", val.Text, "-n")
-					if err != nil || code != 0 {
-						mergeErr = conflictError{"Companion script did not pass Bash syntax validation"}
-					}
+					mergeErr = validateScript(p, val.Text)
 				}
 			}
 			if mergeErr != nil {
