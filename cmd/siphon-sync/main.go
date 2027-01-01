@@ -1286,6 +1286,14 @@ func (r *runner) commit(files map[string]*fileSnapshot, message string) error {
 	return err
 }
 
+const syncMessage = "Sync workflows from Siphon Action Pool"
+
+// skipWorkflows, in the message of the commit pushed to the default branch,
+// tells GitHub not to start any workflows for it. The push is made with a
+// personal or app token, so it would otherwise run the consumer's CI, and even
+// the workflows it just added.
+const skipWorkflows = "\n\n[skip ci]"
+
 const reviewPrefix = "siphon/review-"
 
 // reviewHead names the review branch after the proposal itself, so rerunning
@@ -1504,7 +1512,7 @@ func (r *runner) run() error {
 	// one is superseded at the end of the run.
 	var keep, keepURL string
 	if len(changes) > 0 {
-		if err := r.commit(changes, "Sync workflows from Siphon Action Pool"); err != nil {
+		if err := r.commit(changes, syncMessage+skipWorkflows); err != nil {
 			return err
 		}
 		_, pushErr, pushCode, err := r.gitFn("push", "origin", "HEAD:refs/heads/"+branch)
@@ -1514,6 +1522,15 @@ func (r *runner) run() error {
 		if pushCode != 0 {
 			if !protectedRe.MatchString(pushErr) {
 				return fmt.Errorf("Could not push sync changes:\n%s", pushErr)
+			}
+			// In a pull request, skipped checks that the branch requires would
+			// stay pending and block the merge, so let them run there.
+			if _, err := r.gitMust(
+				"-c", "user.name=github-actions[bot]",
+				"-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+				"commit", "--amend", "-m", syncMessage,
+			); err != nil {
+				return err
 			}
 			if keep, keepURL, err = r.reviewPR(branch, changes, reviews); err != nil {
 				return err
