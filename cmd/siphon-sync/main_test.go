@@ -436,6 +436,22 @@ func TestSharedCompanionFollowsEveryTemplateThatUsesIt(t *testing.T) {
 	f.write(script, "export const a = 1\n\n\n\nexport const b = 3\n")
 	f.save()
 	f.git("push", "origin", "HEAD:refs/heads/trunk")
+
+	// A customized workflow is kept for review, and so is the script it needs.
+	customized := ".github/workflows/android-release.yml"
+	f.write(customized, strings.ReplaceAll(uses, "Example", "Mine"))
+	changes, reviews, err := propose(f.source, "none")
+	if err != nil || len(reviews) != 1 {
+		t.Fatalf("expected one review, err=%v reviews=%d", err, len(reviews))
+	}
+	if _, ok := changes[script]; ok {
+		t.Fatal("shared script would be removed while a kept workflow uses it")
+	}
+	if value, ok := changes[".github/workflows/semver-label.yml"]; !ok || value != nil {
+		t.Fatal("expected the unmodified workflow to be removed")
+	}
+	f.write(customized, uses)
+
 	f.sync(map[string]string{"ACTIONS_LIST": "android-release"})
 	if _, err := os.Stat(script); err != nil {
 		t.Fatalf("shared script was removed while still in use: %v", err)

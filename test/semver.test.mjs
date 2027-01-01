@@ -56,6 +56,10 @@ test('labels follow the pull request unless a person picked one', () => {
   })
   const person = [{ name: 'semver:patch', byBot: false }]
   assert.deepEqual(labelChange({ branch: 'feat/x', labels: person }), { add: null, remove: [] })
+  assert.deepEqual(labelChange({ branch: 'feat/x', labels: [...bot('semver:minor'), ...person] }), {
+    add: null,
+    remove: ['semver:minor']
+  })
 })
 
 test('the version command reads the event and the tags', (t) => {

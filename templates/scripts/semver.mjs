@@ -107,12 +107,14 @@ export function versionCode(version) {
 
 /**
  * Which `semver:` label to add to and remove from a pull request. One that a
- * person added stays; ones this script added follow the branch, title and
- * description. `labels` is [{ name, byBot }].
+ * person added stays and replaces this script's; without one, this script's
+ * label follows the branch, title and description. `labels` is [{ name, byBot }].
  */
 export function labelChange({ branch, title, body, labels = [] }) {
   const current = labels.filter((label) => SEMVER_LABEL.test(label.name.trim()))
-  if (current.some((label) => !label.byBot)) return { add: null, remove: [] }
+  if (current.some((label) => !label.byBot)) {
+    return { add: null, remove: current.filter((label) => label.byBot).map((label) => label.name) }
+  }
   const wanted = `semver:${decideBump({ branch, title, body }).bump}`
   return {
     add: current.some((label) => label.name === wanted) ? null : wanted,

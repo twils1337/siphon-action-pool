@@ -1028,6 +1028,9 @@ func propose(templatesDir, requested string) (map[string]*fileSnapshot, map[stri
 		}
 	}
 
+	// Files of templates whose changes wait for a review, so they stay as they are.
+	held := map[string]bool{}
+
 	for _, name := range allNames {
 		paths := pathsFor(name)
 		baseline := baselines[name]
@@ -1181,6 +1184,9 @@ func propose(templatesDir, requested string) (map[string]*fileSnapshot, map[stri
 		}
 
 		if len(errs) > 0 {
+			for p := range baseline {
+				held[p] = true
+			}
 			report, err := jsonFile(reviewReport{
 				Conflicts:    errs,
 				Base:         baseline,
@@ -1245,6 +1251,13 @@ func propose(templatesDir, requested string) (map[string]*fileSnapshot, map[stri
 			changes[retiredPath] = retirementMarker
 		} else if !wantRetired && retired[name] {
 			changes[retiredPath] = nil
+		}
+	}
+	// A workflow kept for review still needs the companion it shares with
+	// another template, even when that one is being removed.
+	for p := range held {
+		if value, ok := changes[p]; ok && value == nil {
+			delete(changes, p)
 		}
 	}
 	return changes, reviews, nil
