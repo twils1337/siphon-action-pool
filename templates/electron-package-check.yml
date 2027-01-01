@@ -111,9 +111,24 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
 
-      # Before the install, which can download Electron too.
+      # Before the install, which can download Electron too. A run started by a
+      # comment builds a pull request's code but shares main's caches, which
+      # electron-release reads, so it only reads them and never saves.
       - name: Cache Electron and the installer tools
+        if: github.event_name != 'issue_comment'
         uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: electron-${{ runner.os }}-
+
+      - name: Cache Electron and the installer tools (read only)
+        if: github.event_name == 'issue_comment'
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/electron
@@ -129,7 +144,15 @@ jobs:
         run: pnpm build
 
       - name: Cache the Git to bundle
+        if: github.event_name != 'issue_comment'
         uses: actions/cache@v6
+        with:
+          path: app/vendor
+          key: bundled-git-${{ runner.os }}-${{ hashFiles('scripts/release/fetch-git.mjs') }}
+
+      - name: Cache the Git to bundle (read only)
+        if: github.event_name == 'issue_comment'
+        uses: actions/cache/restore@v6
         with:
           path: app/vendor
           key: bundled-git-${{ runner.os }}-${{ hashFiles('scripts/release/fetch-git.mjs') }}
