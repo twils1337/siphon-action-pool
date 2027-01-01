@@ -39,11 +39,11 @@ To release by hand, run **Actions → Release → Run workflow** on `main` with 
 | `claude` | Mention `@claude` in issues, PR comments, or reviews to run Claude Code in Actions. |
 | `claude-pr` | Open a PR as `claude[bot]` via `repository_dispatch` (`claude-open-pr`). |
 | `claude-replies` | Reply to PR review comments and resolve threads as `claude[bot]` via `repository_dispatch` (`claude-review-replies`). Also syncs `.github/scripts/review-replies.sh`. |
-| `electron-package-check` | Build and smoke-test Windows NSIS and Linux AppImage/deb installers on packaging changes. |
-| `electron-release` | Semantic-versioned GitHub release with Claude-summarized release notes and Windows/Linux installer builds. |
+| `electron-package-check` | Build and smoke-test Windows NSIS and Linux AppImage/deb installers on packaging changes, with the app in `app/` and its electron-builder config in `app/build/`. Caches the Electron, installer tool and bundled Git downloads. |
+| `electron-release` | Semantic-versioned GitHub release with Claude-summarized release notes and Windows/Linux installer builds. Uses the same folders and download caches as `electron-package-check`. |
 | `linux-config-test` | Run Python `ruff` + `unittest` and Ubuntu container e2e tests for `config-me`. |
 | `rust-electron-ci` | Cross-platform Rust (`fmt`, `clippy`, `test`) + Node/pnpm/Electron CI with comment-gated PR runs (`"test"`). Other comments don't interrupt a running test. |
-| `semver-label` | Auto-label PRs (`semver:major\|minor\|patch\|none`) from the branch prefix, title and description. Works on its own and also syncs `.github/scripts/semver.mjs`, which `android-release` shares; a repository with its own `scripts/release/label.mjs` keeps using that. |
+| `semver-label` | Auto-label PRs (`semver:major\|minor\|patch\|none`) from the branch prefix, title and description, one run per PR at a time. Works on its own and also syncs `.github/scripts/semver.mjs`, which `android-release` shares; a repository with its own `scripts/release/label.mjs` keeps using that. |
 | `windows-powershell-test` | Run Windows PowerShell test suite (`.\tests\run-tests.ps1`), installing Tailscale via winget. |
 
 Pass `all` to sync every template in the pool. Two of them need setting up before they work: `build-status-channel` (one copy per channel, and `electron-release` switched to `workflow_call`; see its header) and `android-release` (below).

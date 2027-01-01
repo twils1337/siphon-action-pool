@@ -21,6 +21,11 @@ permissions:
 jobs:
   label:
     if: github.event.action != 'labeled' || startsWith(github.event.label.name, 'semver:')
+    # One run per pull request, or an older run could add its label after a
+    # person set theirs. On the job, so a run that the `if` skips cancels nothing.
+    concurrency:
+      group: semver-label-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
